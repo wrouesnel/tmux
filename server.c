@@ -172,6 +172,18 @@ server_tidy_event(__unused int fd, __unused short events, __unused void *data)
     evtimer_add(&server_ev_tidy, &tv);
 }
 
+/* Stop accepting clients, for a restart. */
+void
+server_close_socket(void)
+{
+	if (event_initialized(&server_ev_accept))
+		event_del(&server_ev_accept);
+	if (server_fd != -1) {
+		close(server_fd);
+		server_fd = -1;
+	}
+}
+
 /* Fork new server. */
 int
 server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,

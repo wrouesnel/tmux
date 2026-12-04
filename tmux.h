@@ -3322,6 +3322,7 @@ void	 server_update_socket(void);
 void	 server_add_accept(int);
 void printflike(1, 2) server_add_message(const char *, ...);
 void	 server_pane_exited(struct window_pane *, int);
+void	 server_close_socket(void);
 int	 server_create_socket(uint64_t, char **);
 
 /* server-client.c */
@@ -4257,6 +4258,7 @@ void		 resume_remove(void);
 void		 resume_start(void);
 void		 resume_loop(void);
 u_int		 resume_restore(void);
+int		 resume_restart(const char *, char **);
 
 /* spawn.c */
 struct winlink	*spawn_window(struct spawn_context *, char **);

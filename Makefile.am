@@ -140,6 +140,7 @@ dist_tmux_SOURCES = \
 	cmd-select-window.c \
 	cmd-send-keys.c \
 	cmd-server-access.c \
+	cmd-server-restart.c \
 	cmd-set-buffer.c \
 	cmd-set-environment.c \
 	cmd-set-option.c \

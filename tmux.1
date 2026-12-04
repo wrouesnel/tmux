@@ -1693,6 +1693,23 @@ With
 the file is parsed but no commands are executed.
 .Fl v
 shows the parsed commands and line numbers if possible.
+.It Xo Ic server\-restart
+.Op Fl b Ar binary
+.Xc
+Restart the server without closing any panes, for example to run a newly
+installed
+.Nm
+binary.
+This needs the
+.Ic resumable
+option.
+The server saves its state, attached clients detach and run a command that
+reattaches them to the same session once the new server is ready, and the
+server process replaces itself with
+.Ar binary
+(by default, the file it was started from), which starts a new server that
+restores the state and adopts all panes.
+Control mode clients are disconnected and need to reconnect.
 .Tg start
 .It Ic start\-server
 .D1 Pq alias: Ic start

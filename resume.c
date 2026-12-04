@@ -1658,3 +1658,158 @@ resume_restore(void)
 	return (ctx.adopted);
 }
 
+/* Restart state. */
+static char		*resume_restart_binary;
+static struct event	 resume_restart_timer;
+static u_int		 resume_restart_tries;
+
+/* Quote a string for both POSIX sh and fish. */
+static char *
+resume_quote(const char *s)
+{
+	struct resume_buf	rb = { 0 };
+
+	resume_buf_str(&rb, "'");
+	for (; *s != '\0'; s++) {
+		if (*s == '\'')
+			resume_buf_str(&rb, "'\\''");
+		else
+			resume_buf_add(&rb, s, 1);
+	}
+	resume_buf_str(&rb, "'");
+	return (rb.data);
+}
+
+/* Replace this process with a client of the new binary, which starts a new
+ * server that restores everything. */
+static __dead void
+resume_restart_exec(void)
+{
+	struct window_pane	*wp;
+	const char		**argv;
+	u_int			  i, n = 0;
+
+	/* Save everything now, including quiet screens. */
+	resume_force = 1;
+	free(resume_last);
+	resume_last = NULL;
+	resume_save();
+
+	/* Forget holders so they survive; nothing is released. */
+	RB_FOREACH(wp, window_pane_tree, &all_window_panes)
+		holder_detach(wp);
+
+	argv = xcalloc(cfg_nfiles * 2 + 6, sizeof *argv);
+	argv[n++] = "tmux";
+	argv[n++] = "-S";
+	argv[n++] = socket_path;
+	for (i = 0; i < cfg_nfiles; i++) {
+		argv[n++] = "-f";
+		argv[n++] = cfg_files[i];
+	}
+	if (cfg_nfiles == 0) {
+		argv[n++] = "-f";
+		argv[n++] = "/dev/null";
+	}
+	argv[n++] = "start-server";
+	argv[n] = NULL;
+
+	log_debug("%s: exec %s", __func__, resume_restart_binary);
+	log_close();
+	closefrom(STDERR_FILENO + 1);
+	environ_clear(global_environ, "TMUX");
+	unsetenv("TMUX");
+	execv(resume_restart_binary, (char **)argv);
+	_exit(1);
+}
+
+/* Wait for clients to go, then exec. */
+static void
+resume_restart_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	struct timeval	tv = { .tv_usec = 100000 };
+
+	if (!TAILQ_EMPTY(&clients) && ++resume_restart_tries < 30) {
+		evtimer_add(&resume_restart_timer, &tv);
+		return;
+	}
+	resume_restart_exec();
+}
+
+/*
+ * Restart the server with the given binary (or the current one). Attached
+ * clients detach and reattach to the new server.
+ */
+int
+resume_restart(const char *binary, char **cause)
+{
+	struct client	*c;
+	struct timeval	 tv = { .tv_usec = 100000 };
+	char		 path[PATH_MAX], *cp, *qbin, *qsock, *qsess, *cmd;
+	ssize_t		 n;
+
+	if (!holder_enabled()) {
+		*cause = xstrdup("server is not resumable");
+		return (-1);
+	}
+	if (resume_restart_binary != NULL) {
+		*cause = xstrdup("server is already restarting");
+		return (-1);
+	}
+	if (binary == NULL) {
+#ifdef __linux__
+		n = readlink("/proc/self/exe", path, sizeof path - 1);
+		if (n <= 0) {
+			*cause = xstrdup("can't find tmux binary, use -b");
+			return (-1);
+		}
+		path[n] = '\0';
+		if ((cp = strstr(path, " (deleted)")) != NULL &&
+		    cp[10] == '\0')
+			*cp = '\0';
+		binary = path;
+#else
+		*cause = xstrdup("no binary given, use -b");
+		return (-1);
+#endif
+	}
+	if (*binary != '/' || access(binary, X_OK) != 0) {
+		xasprintf(cause, "not an executable absolute path: %s", binary);
+		return (-1);
+	}
+	resume_restart_binary = xstrdup(binary);
+
+	/*
+	 * Stop accepting connections so reattaching clients can only find the
+	 * new server.
+	 */
+	server_close_socket();
+
+	qbin = resume_quote(binary);
+	qsock = resume_quote(socket_path);
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session == NULL || (c->flags & CLIENT_CONTROL) ||
+		    (~c->flags & CLIENT_ATTACHED)) {
+			c->flags |= CLIENT_EXIT;
+			continue;
+		}
+		qsess = resume_quote(c->session->name);
+		xasprintf(&cmd, "exec /bin/sh -c 'i=0; "
+		    "while [ $i -lt 100 ]; do "
+		    "\"$0\" -S \"$1\" has-session -t \"=$2\" 2>/dev/null && "
+		    "exec \"$0\" -S \"$1\" attach -t \"=$2\"; "
+		    "sleep 0.1; i=$((i+1)); done; "
+		    "echo \"tmux: server did not restart\" >&2; exit 1' "
+		    "%s %s %s", qbin, qsock, qsess);
+		server_client_exec(c, cmd);
+		free(cmd);
+		free(qsess);
+	}
+	free(qbin);
+	free(qsock);
+
+	evtimer_set(&resume_restart_timer, resume_restart_callback, NULL);
+	evtimer_add(&resume_restart_timer, &tv);
+	return (0);
+}
