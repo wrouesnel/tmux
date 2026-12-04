@@ -4257,6 +4257,7 @@ void		 resume_save(void);
 void		 resume_remove(void);
 void		 resume_start(void);
 void		 resume_loop(void);
+void		 resume_journal(struct window_pane *, const void *, size_t);
 u_int		 resume_restore(void);
 int		 resume_restart(const char *, char **);
 

@@ -62,8 +62,14 @@ Everything lives in `<socket>.d/`, for example `/tmp/tmux-1000/default.d/`:
   is reflowed or cleared, or once it grows past twice `history-limit`.
 - `p<id>.screen` holds the visible screen (both screens if the alternate
   screen is active), cursor, scroll region, modes and cursor style. It's
-  rewritten once output to the pane has paused for 1 second, and at least
-  every 10 seconds while the pane is busy.
+  rewritten together with the history whenever the pane has changed since the
+  last save.
+- `p<id>.journal` holds the raw bytes read from the pane since that save,
+  appended before they're parsed, so output the server read just before
+  dying isn't lost. Each save records the journal's sequence number in the
+  screen file and starts a new journal, so a restore never replays output
+  twice. The journal is capped at 1 MB between saves; past that, only the
+  consistent prefix is kept.
 - Saving runs on a one-shot timer armed by activity, so an idle server is
   never woken.
 
@@ -76,10 +82,11 @@ When a server starts and `state` exists:
 2. Each holder is adopted, and the layout is applied.
 3. History and screen are replayed through tmux's own input parser into the
    pane, and sessions are recreated and linked.
-4. Live panes are resized by one row and back again, so full-screen programs
+4. Each pane's journal is replayed after its screen.
+5. Live panes are resized by one row and back again, so full-screen programs
    redraw. Panes whose program died while no server was running are shown
    dead, as with `remain-on-exit`.
-5. Restore happens before the config file is loaded, so the config still
+6. Restore happens before the config file is loaded, so the config still
    wins for anything it sets.
 
 If no holder can be adopted (usually because the machine was rebooted), the
@@ -126,6 +133,10 @@ because restore is the same path as crash recovery.
 - Paste buffers come back as named buffers.
 - If you connect while a crashed server is still writing its core dump, you
   get "server exited unexpectedly". Retry once it's gone.
+- State is first written about a second after activity, so a crash within
+  that second of creating a session can lose the session's structure.
+- Output read in the second before a crash is replayed from the journal, up
+  to 1 MB per pane. More than that is cut at the 1 MB point.
 - A program that writes heavily while no server is running blocks once the
   pty buffer is full (about 4 KB on Linux). That's the intended
   back-pressure.

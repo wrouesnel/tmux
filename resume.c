@@ -58,7 +58,6 @@ static size_t		 resume_last_size;
 static int		 resume_restoring;
 static int		 resume_force;
 static int		 resume_started;
-static int		 resume_deferred;
 
 static char	*resume_read(const char *, size_t *);
 
@@ -378,8 +377,7 @@ resume_serialize(size_t *size)
  * SGR sequences and replayed through the input parser on restore.
  */
 
-#define RESUME_SCREEN_QUIET 1	/* seconds without output before saving */
-#define RESUME_SCREEN_MAX 10	/* save at least this often while busy */
+#define RESUME_JOURNAL_MAX (1024 * 1024) /* journal bytes between saves */
 
 struct resume_pane {
 	u_int			 id;
@@ -393,6 +391,11 @@ struct resume_pane {
 	u_int			 hist_generation;
 	u_int			 hist_sx;
 	u_int			 hist_lines;	/* lines in the file */
+
+	int			 jfd;		/* journal, or -1 */
+	u_int			 jseq;
+	size_t			 jsize;
+	int			 jfull;
 
 	RB_ENTRY(resume_pane)	 entry;
 };
@@ -435,6 +438,98 @@ resume_pane_unlink(u_int id)
 		unlink(path);
 		free(path);
 	}
+	if ((path = resume_pane_path(id, "journal")) != NULL) {
+		unlink(path);
+		free(path);
+	}
+}
+
+/* Find or create the tracking entry for a pane. */
+static struct resume_pane *
+resume_pane_get(struct window_pane *wp)
+{
+	struct resume_pane	*rp, find;
+
+	find.id = wp->id;
+	rp = RB_FIND(resume_panes, &resume_panes, &find);
+	if (rp == NULL) {
+		rp = xcalloc(1, sizeof *rp);
+		rp->id = wp->id;
+		rp->generation = wp->output_generation - 1;
+		rp->jfd = -1;
+		RB_INSERT(resume_panes, &resume_panes, rp);
+	}
+	return (rp);
+}
+
+/* Free a tracking entry. */
+static void
+resume_pane_free(struct resume_pane *rp)
+{
+	if (rp->jfd != -1)
+		close(rp->jfd);
+	RB_REMOVE(resume_panes, &resume_panes, rp);
+	free(rp);
+}
+
+/* Start a new, empty journal for a pane, with the next sequence number. */
+static void
+resume_journal_reset(struct window_pane *wp, struct resume_pane *rp)
+{
+	char	*path, header[32];
+	int	 n;
+
+	if (rp->jfd == -1) {
+		if ((path = resume_pane_path(wp->id, "journal")) == NULL)
+			return;
+		rp->jfd = open(path, O_WRONLY|O_CREAT|O_TRUNC|O_APPEND|O_CLOEXEC,
+		    S_IRUSR|S_IWUSR);
+		free(path);
+		if (rp->jfd == -1)
+			return;
+	} else if (ftruncate(rp->jfd, 0) != 0) {
+		close(rp->jfd);
+		rp->jfd = -1;
+		return;
+	}
+	rp->jseq++;
+	n = xsnprintf(header, sizeof header, "J %u\n", rp->jseq);
+	if (write(rp->jfd, header, n) != n) {
+		close(rp->jfd);
+		rp->jfd = -1;
+		return;
+	}
+	rp->jsize = 0;
+	rp->jfull = 0;
+}
+
+/*
+ * Record output read from a pane before it is parsed. If the server dies
+ * before the next save, the new server replays it after the saved screen,
+ * so nothing that was read is lost.
+ */
+void
+resume_journal(struct window_pane *wp, const void *data, size_t size)
+{
+	struct resume_pane	*rp;
+
+	if (size == 0 || resume_restoring || !holder_enabled())
+		return;
+	rp = resume_pane_get(wp);
+	if (rp->jfd == -1)
+		resume_journal_reset(wp, rp);
+	if (rp->jfd == -1 || rp->jfull)
+		return;
+	if (rp->jsize + size > RESUME_JOURNAL_MAX) {
+		/* Too much: keep the prefix, which is still consistent. */
+		rp->jfull = 1;
+		return;
+	}
+	if (write(rp->jfd, data, size) != (ssize_t)size) {
+		rp->jfull = 1;
+		return;
+	}
+	rp->jsize += size;
 }
 
 /* Add one grid line as a record. */
@@ -557,7 +652,7 @@ resume_save_history(struct window_pane *wp, struct resume_pane *rp)
 
 /* Save the visible screen for a pane. */
 static void
-resume_save_screen(struct window_pane *wp)
+resume_save_screen(struct window_pane *wp, struct resume_pane *rp)
 {
 	struct screen		*s = &wp->base;
 	struct grid		*gd = s->grid;
@@ -566,9 +661,9 @@ resume_save_screen(struct window_pane *wp)
 	int			 alt = (s->saved_grid != NULL);
 	char			*path;
 
-	resume_buf_printf(&rb, "S %u %u %u %u %u %u %d %d %u %u %d\n",
+	resume_buf_printf(&rb, "S %u %u %u %u %u %u %d %d %u %u %d %u\n",
 	    screen_size_x(s), sy, s->cx, s->cy, s->rupper, s->rlower,
-	    s->mode, alt, s->saved_cx, s->saved_cy, (int)s->cstyle);
+	    s->mode, alt, s->saved_cx, s->saved_cy, (int)s->cstyle, rp->jseq);
 	if (alt) {
 		for (y = 0; y < s->saved_grid->sy; y++)
 			resume_buf_line(&rb, "M", s, s->saved_grid, y);
@@ -591,47 +686,35 @@ static void
 resume_save_panes(void)
 {
 	struct window_pane	*wp;
-	struct resume_pane	*rp, *rp1, find;
-	time_t			 now = time(NULL);
+	struct resume_pane	*rp, *rp1;
 
-	resume_deferred = 0;
 	RB_FOREACH(rp, resume_panes, &resume_panes)
 		rp->seen = 0;
 
 	RB_FOREACH(wp, window_pane_tree, &all_window_panes) {
 		if (wp->flags & PANE_DESTROYED)
 			continue;
-		find.id = wp->id;
-		rp = RB_FIND(resume_panes, &resume_panes, &find);
-		if (rp == NULL) {
-			rp = xcalloc(1, sizeof *rp);
-			rp->id = wp->id;
-			rp->generation = wp->output_generation - 1;
-			RB_INSERT(resume_panes, &resume_panes, rp);
-		}
+		rp = resume_pane_get(wp);
 		rp->seen = 1;
-
-		resume_save_history(wp, rp);
-
 		if (rp->generation == wp->output_generation)
 			continue;
-		if (!resume_force &&
-		    now - wp->last_output_time < RESUME_SCREEN_QUIET &&
-		    now - rp->screen_time < RESUME_SCREEN_MAX) {
-			resume_deferred = 1;
-			continue;
-		}
-		resume_save_screen(wp);
+
+		/*
+		 * History, screen and journal are kept consistent: the screen
+		 * records which journal it includes, then the journal starts
+		 * again empty with the next sequence number.
+		 */
+		resume_save_history(wp, rp);
+		resume_save_screen(wp, rp);
+		resume_journal_reset(wp, rp);
 		rp->generation = wp->output_generation;
-		rp->screen_time = now;
 	}
 
 	RB_FOREACH_SAFE(rp, resume_panes, &resume_panes, rp1) {
 		if (rp->seen)
 			continue;
 		resume_pane_unlink(rp->id);
-		RB_REMOVE(resume_panes, &resume_panes, rp);
-		free(rp);
+		resume_pane_free(rp);
 	}
 }
 
@@ -644,8 +727,7 @@ resume_remove_panes(void)
 
 	RB_FOREACH_SAFE(rp, resume_panes, &resume_panes, rp1) {
 		resume_pane_unlink(rp->id);
-		RB_REMOVE(resume_panes, &resume_panes, rp);
-		free(rp);
+		resume_pane_free(rp);
 	}
 	RB_FOREACH(wp, window_pane_tree, &all_window_panes)
 		resume_pane_unlink(wp->id);
@@ -696,6 +778,9 @@ resume_restore_screen(struct window_pane *wp)
 	u_int			 rlower, scx, scy, row = 0;
 	int			 wrapped, mode, alt, cstyle;
 	int			 header = 0, last_wrapped = 0, any = 0;
+	char			*journal = NULL, *cp;
+	size_t			 jsize = 0;
+	u_int			 jseq = 0, n;
 
 	if ((path = resume_pane_path(wp->id, "screen")) != NULL) {
 		data = resume_read(path, &size);
@@ -736,9 +821,9 @@ resume_restore_screen(struct window_pane *wp)
 		if ((next = strchr(line, '\n')) != NULL)
 			*next++ = '\0';
 		if (*line == 'S') {
-			if (sscanf(line, "S %u %u %u %u %u %u %d %d %u %u %d",
+			if (sscanf(line, "S %u %u %u %u %u %u %d %d %u %u %d %u",
 			    &sx, &sy, &cx, &cy, &rupper, &rlower, &mode, &alt,
-			    &scx, &scy, &cstyle) == 11)
+			    &scx, &scy, &cstyle, &jseq) == 12)
 				header = 1;
 			continue;
 		}
@@ -787,6 +872,23 @@ resume_restore_screen(struct window_pane *wp)
 		}
 		s->cstyle = cstyle;
 	}
+	/* Replay output read after the screen was saved. */
+	if ((path = resume_pane_path(wp->id, "journal")) != NULL) {
+		journal = resume_read(path, &jsize);
+		free(path);
+	}
+	if (journal != NULL &&
+	    sscanf(journal, "J %u", &n) == 1 &&
+	    (cp = memchr(journal, '\n', jsize)) != NULL &&
+	    (!header || n != jseq)) {
+		cp++;
+		ictx = input_init(wp, NULL, NULL, NULL);
+		input_parse_screen(ictx, s, NULL, NULL, cp,
+		    jsize - (cp - journal));
+		input_free(ictx);
+	}
+	free(journal);
+
 	wp->flags |= PANE_REDRAW;
 
 	free(data);
@@ -809,7 +911,8 @@ resume_tidy_files(void)
 		if (de->d_name[0] != 'p' || !isdigit((u_char)de->d_name[1]))
 			continue;
 		id = strtoul(de->d_name + 1, &end, 10);
-		if (strcmp(end, ".hist") != 0 && strcmp(end, ".screen") != 0)
+		if (strcmp(end, ".hist") != 0 && strcmp(end, ".screen") != 0 &&
+		    strcmp(end, ".journal") != 0)
 			continue;
 		if (window_pane_find_by_id(id) == NULL)
 			resume_pane_unlink(id);
@@ -924,14 +1027,7 @@ static void
 resume_timer_callback(__unused int fd, __unused short events,
     __unused void *data)
 {
-	struct timeval	tv = { .tv_sec = RESUME_INTERVAL };
-
 	resume_save();
-	if (resume_deferred) {
-		/* A busy pane's screen is still waiting to be saved. */
-		evtimer_add(&resume_timer, &tv);
-		return;
-	}
 	resume_timer_fired = 1;
 }
 
