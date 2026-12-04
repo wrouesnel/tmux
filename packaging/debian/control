@@ -1,0 +1,40 @@
+Source: tmux
+Section: admin
+Priority: optional
+Maintainer: Will Rouesnel <wrouesnel@wrouesnel.com>
+Build-Depends: bison,
+               debhelper-compat (= 13),
+               debianutils (>= 5.3-1~),
+               dpkg-dev (>= 1.16.1~),
+               libevent-dev (>> 2.0.10),
+               libjemalloc-dev [linux-any],
+               libncurses-dev,
+               libsystemd-dev [linux-any],
+               libutempter-dev,
+               libutf8proc-dev,
+               pkgconf | pkg-config
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/wrouesnel/tmux
+Vcs-Browser: https://github.com/wrouesnel/tmux/tree/resumable
+Vcs-Git: https://github.com/wrouesnel/tmux.git -b resumable
+
+Package: tmux
+Architecture: any
+Pre-Depends: ${misc:Pre-Depends}
+Depends: ${misc:Depends},
+         ${shlibs:Depends}
+Description: terminal multiplexer whose panes survive a server crash
+ tmux enables a number of terminals (or windows) to be accessed and
+ controlled from a single terminal like screen. tmux runs as a
+ server-client system. A server is created automatically when necessary
+ and holds a number of sessions, each of which may have a number of
+ windows linked to it.
+ .
+ This is the crash-resumable fork of tmux. Each pane's program runs under
+ a small holder process, and the server saves its state, so if the server
+ crashes or is killed, the next server started on the same socket adopts
+ the running programs and restores sessions, windows, layouts and
+ scrollback. The server-restart command restarts or upgrades the server
+ without closing any pane. It is otherwise upstream tmux, and replaces the
+ distribution's tmux package.

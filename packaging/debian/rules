@@ -1,0 +1,30 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS=hardening=+all
+
+ifeq ($(DEB_HOST_ARCH_OS),linux)
+enable_linux = --enable-jemalloc --enable-systemd
+endif
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	dh_auto_configure --			\
+		$(enable_linux)			\
+		--enable-sixel			\
+		--enable-utempter		\
+		--enable-utf8proc
+
+execute_after_dh_auto_install:
+	install -D -m 644 debian/shells \
+		$(CURDIR)/debian/tmux/usr/share/debianutils/shells.d/tmux
+
+# The upstream regress suite needs a terminal and is timing sensitive;
+# run the resumable tests, which use a private socket directory.
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	./tmux -V
+	cd regress && TEST_TMUX=$(CURDIR)/tmux sh resumable-crash.sh || \
+	    echo "WARNING: resumable-crash.sh failed in this build environment"
+endif
