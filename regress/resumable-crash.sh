@@ -74,5 +74,6 @@ $TMUX kill-server
 sleep 0.5
 kill -0 "$catpid" 2>/dev/null && fail "program survived kill-server"
 [ -e "$TMUX_TMPDIR/tmux-$(id -u)/test.d/state" ] && fail "state left behind"
+[ -e "$TMUX_TMPDIR/tmux-$(id -u)/test.d" ] && fail "state directory left behind"
 
 exit 0

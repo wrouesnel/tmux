@@ -222,6 +222,19 @@ holder_sockaddr(const char *path, struct sockaddr_un *sa)
 	return (0);
 }
 
+/*
+ * Remove the holder directory on a clean exit. It is only removed if empty,
+ * so holders that are still running keep their sockets.
+ */
+void
+holder_remove_dir(void)
+{
+	if (holder_dir_ok == 1 && rmdir(holder_dir_path) != 0)
+		log_debug("%s: rmdir %s: %s", __func__, holder_dir_path,
+		    strerror(errno));
+	holder_dir_ok = -1;
+}
+
 /* Get the state directory, creating it if needed. */
 const char *
 holder_dir(void)

@@ -1012,6 +1012,7 @@ resume_remove(void)
 		free(path);
 	}
 	resume_remove_panes();
+	holder_remove_dir();
 	free(resume_last);
 	resume_last = NULL;
 	resume_last_size = 0;

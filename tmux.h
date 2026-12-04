@@ -4245,6 +4245,7 @@ struct style_range *style_ranges_get_range(struct style_ranges *, u_int);
 struct holder;
 const char	*holder_dir(void);
 int		 holder_enabled(void);
+void		 holder_remove_dir(void);
 pid_t		 holder_spawn(struct window_pane *, int *, char *,
 		     struct winsize *, char **);
 void		 holder_release(struct window_pane *);

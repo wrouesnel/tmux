@@ -100,7 +100,8 @@ released during a failed or partial restore, so the programs are kept for
 another try.
 
 A clean exit (`kill-server`, the last session closing, SIGTERM) releases all
-holders and removes the state.
+holders and removes the state and the `<socket>.d` directory. The socket
+itself is left behind, as in upstream tmux.
 
 ### Live restart and upgrade (`server-restart`)
 
