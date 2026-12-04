@@ -325,6 +325,8 @@ spawn_pane(struct spawn_context *sc, char **cause)
 			close(sc->wp0->fd);
 			sc->wp0->fd = -1;
 		}
+		holder_release(sc->wp0);
+		sc->wp0->flags &= ~(PANE_HOLDERLOST|PANE_RESUMED);
 		window_pane_reset_mode_all(sc->wp0);
 		screen_reinit(&sc->wp0->base, 0);
 		if (sc->wp0->ictx != NULL) {
@@ -475,9 +477,16 @@ spawn_pane(struct spawn_context *sc, char **cause)
 	}
 
 	/* Fork the new process. */
-	new_wp->pid = fdforkpty(ptm_fd, &new_wp->fd, new_wp->tty, NULL, &ws);
+	if (holder_enabled()) {
+		new_wp->pid = holder_spawn(new_wp, &new_wp->fd, new_wp->tty,
+		    &ws, cause);
+	} else {
+		new_wp->pid = fdforkpty(ptm_fd, &new_wp->fd, new_wp->tty, NULL,
+		    &ws);
+		if (new_wp->pid == -1)
+			xasprintf(cause, "fork failed: %s", strerror(errno));
+	}
 	if (new_wp->pid == -1) {
-		xasprintf(cause, "fork failed: %s", strerror(errno));
 		new_wp->fd = -1;
 		if (~sc->flags & SPAWN_RESPAWN) {
 			server_client_remove_pane(new_wp);

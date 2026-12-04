@@ -1587,6 +1587,7 @@ window_pane_destroy(struct window_pane *wp)
 		close(wp->fd);
 		wp->fd = -1;
 	}
+	holder_release(wp);
 	if (wp->ictx != NULL) {
 		input_free(wp->ictx);
 		wp->ictx = NULL;
@@ -1665,6 +1666,10 @@ window_pane_error_callback(__unused struct bufferevent *bufev,
 
 	log_debug("%%%u error", wp->id);
 	wp->flags |= PANE_EXITED;
+
+	/* No holder left to report the exit status, so do not wait for it. */
+	if (wp->flags & PANE_HOLDERLOST)
+		wp->flags |= PANE_STATUSREADY;
 
 	if (window_pane_destroy_ready(wp))
 		server_destroy_pane(wp, 1);

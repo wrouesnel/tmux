@@ -2847,6 +2847,29 @@ format_cb_scroll_region_upper(struct format_tree *ft)
 	return (NULL);
 }
 
+/* Callback for server_resumable. */
+static void *
+format_cb_server_resumable(__unused struct format_tree *ft)
+{
+	return (xstrdup(holder_enabled() ? "1" : "0"));
+}
+
+/* Callback for resumable_version. */
+static void *
+format_cb_resumable_version(__unused struct format_tree *ft)
+{
+	return (xstrdup(RESUMABLE_VERSION));
+}
+
+/* Callback for pane_resumable. */
+static void *
+format_cb_pane_resumable(struct format_tree *ft)
+{
+	if (ft->wp == NULL)
+		return (NULL);
+	return (xstrdup(ft->wp->holder != NULL ? "1" : "0"));
+}
+
 /* Callback for server_sessions. */
 static void *
 format_cb_server_sessions(__unused struct format_tree *ft)
@@ -3945,6 +3968,9 @@ static const struct format_table_entry format_table[] = {
 	{ "pane_private_modes", FORMAT_TABLE_STRING,
 	  format_cb_pane_private_modes
 	},
+	{ "pane_resumable", FORMAT_TABLE_STRING,
+	  format_cb_pane_resumable
+	},
 	{ "pane_right", FORMAT_TABLE_STRING,
 	  format_cb_pane_right
 	},
@@ -4002,11 +4028,17 @@ static const struct format_table_entry format_table[] = {
 	{ "pid", FORMAT_TABLE_STRING,
 	  format_cb_pid
 	},
+	{ "resumable_version", FORMAT_TABLE_STRING,
+	  format_cb_resumable_version
+	},
 	{ "scroll_region_lower", FORMAT_TABLE_STRING,
 	  format_cb_scroll_region_lower
 	},
 	{ "scroll_region_upper", FORMAT_TABLE_STRING,
 	  format_cb_scroll_region_upper
+	},
+	{ "server_resumable", FORMAT_TABLE_STRING,
+	  format_cb_server_resumable
 	},
 	{ "server_sessions", FORMAT_TABLE_STRING,
 	  format_cb_server_sessions

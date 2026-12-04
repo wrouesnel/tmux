@@ -486,6 +486,23 @@ server_child_signal(void)
 	}
 }
 
+/* A pane's program has exited. */
+void
+server_pane_exited(struct window_pane *wp, int status)
+{
+	wp->status = status;
+	wp->flags |= PANE_STATUSREADY;
+
+	log_debug("%%%u exited", wp->id);
+	wp->flags |= PANE_EXITED;
+
+	window_pane_wait_finish(wp);
+	spawn_editor_finish(wp);
+
+	if (window_pane_destroy_ready(wp))
+		server_destroy_pane(wp, 1);
+}
+
 /* Handle exited children. */
 static void
 server_child_exited(pid_t pid, int status)
@@ -495,18 +512,8 @@ server_child_exited(pid_t pid, int status)
 
 	RB_FOREACH_SAFE(w, windows, &windows, w1) {
 		TAILQ_FOREACH(wp, &w->panes, entry) {
-			if (wp->pid == pid) {
-				wp->status = status;
-				wp->flags |= PANE_STATUSREADY;
-
-				log_debug("%%%u exited", wp->id);
-				wp->flags |= PANE_EXITED;
-
-				window_pane_wait_finish(wp);
-				spawn_editor_finish(wp);
-
-				if (window_pane_destroy_ready(wp))
-					server_destroy_pane(wp, 1);
+			if (wp->holder == NULL && wp->pid == pid) {
+				server_pane_exited(wp, status);
 				break;
 			}
 		}
@@ -526,7 +533,7 @@ server_child_stopped(pid_t pid, int status)
 
 	RB_FOREACH(w, windows, &windows) {
 		TAILQ_FOREACH(wp, &w->panes, entry) {
-			if (wp->pid == pid) {
+			if (wp->holder == NULL && wp->pid == pid) {
 				if (killpg(pid, SIGCONT) != 0)
 					kill(pid, SIGCONT);
 			}

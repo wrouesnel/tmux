@@ -169,6 +169,7 @@ dist_tmux_SOURCES = \
 	grid-reader.c \
 	grid-view.c \
 	grid.c \
+	holder.c \
 	hooks.c \
 	hyperlinks.c \
 	input-keys.c \

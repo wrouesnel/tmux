@@ -400,6 +400,9 @@ main(int argc, char **argv)
 	const struct options_table_entry	*oe;
 	u_int					 i;
 
+	if (argc > 1 && strcmp(argv[1], HOLDER_ARGV1) == 0)
+		holder_exec_main(argc, argv);
+
 	if (setlocale(LC_CTYPE, "en_US.UTF-8") == NULL &&
 	    setlocale(LC_CTYPE, "C.UTF-8") == NULL) {
 		if (setlocale(LC_CTYPE, "") == NULL)

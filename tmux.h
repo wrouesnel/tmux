@@ -1342,6 +1342,8 @@ struct window_pane {
 #define PANE_CAPTUREALLKEYS 0x100000
 #define PANE_FLOATOVERZOOM 0x200000
 #define PANE_CLOSEONCANCEL 0x400000
+#define PANE_HOLDERLOST 0x800000
+#define PANE_RESUMED 0x1000000
 
 	bitstr_t	*sync_dirty;
 	u_int		 sync_dirty_size;
@@ -1373,6 +1375,7 @@ struct window_pane {
 
 	int		 fd;
 	struct bufferevent *event;
+	struct holder	*holder;
 
 	struct window_pane_offset offset;
 	size_t		 base_offset;
@@ -3318,6 +3321,7 @@ int	 server_start(struct tmuxproc *, uint64_t, struct event_base *, int,
 void	 server_update_socket(void);
 void	 server_add_accept(int);
 void printflike(1, 2) server_add_message(const char *, ...);
+void	 server_pane_exited(struct window_pane *, int);
 int	 server_create_socket(uint64_t, char **);
 
 /* server-client.c */
@@ -4228,6 +4232,22 @@ void		 style_set_scrollbar_style_from_option(struct style *,
 void		 style_ranges_init(struct style_ranges *);
 void		 style_ranges_free(struct style_ranges *);
 struct style_range *style_ranges_get_range(struct style_ranges *, u_int);
+
+/* holder.c */
+#define HOLDER_ARGV1 "--pane-holder"
+#define RESUMABLE_VERSION VERSION "-r1"
+struct holder;
+const char	*holder_dir(void);
+int		 holder_enabled(void);
+pid_t		 holder_spawn(struct window_pane *, int *, char *,
+		     struct winsize *, char **);
+void		 holder_release(struct window_pane *);
+void		 holder_detach(struct window_pane *);
+const char	*holder_get_path(struct window_pane *);
+pid_t		 holder_get_pid(struct window_pane *);
+int		 holder_adopt(struct window_pane *, const char *, char **);
+__dead void	 holder_exec_main(int, char **);
+__dead void	 holder_main(pid_t, const char *, const char *);
 
 /* spawn.c */
 struct winlink	*spawn_window(struct spawn_context *, char **);

@@ -5014,6 +5014,29 @@ each client.
 .It Ic prompt\-history\-limit Ar number
 Set the number of history items to save in the history file for each type of
 command prompt.
+.It Xo Ic resumable
+.Op Ic on | off
+.Xc
+If on (the default), each new pane's program is started by a small holder
+process which keeps the pane's pseudo-terminal open, and the server saves its
+sessions, windows, panes, options, buffers and pane contents in a directory
+named after the server socket with
+.Ql .d
+appended.
+If the server then exits without a clean shutdown (for example, it crashes or
+is killed with
+.Dv SIGKILL ) ,
+the programs keep running, and the next server started on the same socket
+restores the saved state and adopts the panes, keeping the same session,
+window and pane IDs.
+Panes whose program exited while there was no server are shown as dead, as if
+.Ic remain\-on\-exit
+was on.
+A clean exit (such as
+.Ic kill\-server )
+closes the panes as usual and removes the saved state.
+Turning this option off affects only panes created afterwards and stops the
+state being saved.
 .It Xo Ic set\-clipboard
 .Op Ic on | external | off
 .Xc
@@ -7464,6 +7487,7 @@ The following variables are available, where appropriate:
 .It Li "pane_private_modes" Ta "" Ta "List of enabled DECSET private modes"
 .It Li "pane_pb_state" Ta "" Ta "Pane progress bar state, one of hidden, normal, error, indeterminate, paused (can be set by application)"
 .It Li "pane_pb_progress" Ta "" Ta "Pane progress bar progress percentage (can be set by application)"
+.It Li "pane_resumable" Ta "" Ta "1 if pane survives a server crash"
 .It Li "pane_right" Ta "" Ta "Right of pane"
 .It Li "pane_search_string" Ta "" Ta "Last search string in copy mode"
 .It Li "pane_start_command" Ta "" Ta "Command pane started with"
@@ -7487,6 +7511,7 @@ The following variables are available, where appropriate:
 .It Li "prev_window_index" Ta "" Ta "Index of previous window in W: loop"
 .It Li "rectangle_toggle" Ta "" Ta "1 if rectangle selection is activated"
 .It Li "refresh_active" Ta "" Ta "1 if copy mode refresh is active"
+.It Li "resumable_version" Ta "" Ta "Version of crash-resumable server support"
 .It Li "scroll_position" Ta "" Ta "Scroll position in copy mode"
 .It Li "scroll_region_lower" Ta "" Ta "Bottom of scroll region in pane"
 .It Li "scroll_region_upper" Ta "" Ta "Top of scroll region in pane"
@@ -7501,6 +7526,7 @@ The following variables are available, where appropriate:
 .It Li "selection_present" Ta "" Ta "1 if selection started in copy mode"
 .It Li "selection_start_x" Ta "" Ta "X position of the start of the selection"
 .It Li "selection_start_y" Ta "" Ta "Y position of the start of the selection"
+.It Li "server_resumable" Ta "" Ta "1 if server is crash-resumable"
 .It Li "server_sessions" Ta "" Ta "Number of sessions"
 .It Li "session_active" Ta "" Ta "1 if session active"
 .It Li "session_activity" Ta "" Ta "Time of session last activity"
