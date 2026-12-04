@@ -485,6 +485,20 @@ holder_spawn(struct window_pane *wp, int *fd, char *tty, struct winsize *ws,
 	close(pair[0]);
 	setsid();
 
+#if defined(HAVE_SYSTEMD) && defined(ENABLE_CGROUPS)
+	/*
+	 * Move into a new cgroup before starting the program, so the holder and
+	 * its program share a scope and anything that kills the server's cgroup
+	 * (systemd-oomd, stopping its unit) leaves the pane alone.
+	 */
+	{
+		char	*cgcause = NULL;
+
+		if (systemd_move_to_new_cgroup(&cgcause) < 0)
+			free(cgcause);
+	}
+#endif
+
 	pid = fdforkpty(ptm_fd, &mfd, tmp, NULL, ws);
 	if (pid == 0) {
 		/* Program. */

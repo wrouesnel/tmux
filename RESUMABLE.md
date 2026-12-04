@@ -38,6 +38,11 @@ without telling that project.
   loop in the forked process.
 - The holder listens on `<socket>.d/h<holder-pid>`. Connections are checked
   with `getpeereid`, and the directory is mode 0700.
+- With systemd (`--enable-systemd`), the holder moves itself into a new
+  `tmux-spawn-*.scope` before starting the program, so each pane's holder and
+  program share a scope apart from the server. systemd-oomd killing the
+  server's cgroup, or the server's unit stopping, then takes only the server.
+  Stock tmux moves just the program.
 - The holder reaps the program, sends its exit status, and restarts it with
   `SIGCONT` if it is stopped, as the server used to.
 - The holder exits only when a server sends `HOLDER_RELEASE`. That happens
@@ -166,7 +171,8 @@ real user's server.
 `tools/build-static.sh TMUX_SRC OUT_DIR` builds a fully static binary with
 musl, libevent, ncurses (built-in fallbacks for common TERMs, and both the
 Debian and Fedora terminfo paths) and utf8proc. A static build loses the
-systemd integration (moving panes into their own cgroup scope) and utempter.
+systemd integration (moving panes into their own cgroup scope) and utempter,
+so its holders share the server's cgroup.
 
 ## Keeping up with upstream
 

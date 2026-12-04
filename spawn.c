@@ -513,8 +513,9 @@ spawn_pane(struct spawn_context *sc, char **cause)
 #if defined(HAVE_SYSTEMD) && defined(ENABLE_CGROUPS)
 	/*
 	 * Move the child process into a new cgroup for systemd-oomd isolation.
+	 * A holder has already moved itself, and so its child, into one.
 	 */
-	if (systemd_move_to_new_cgroup(cause) < 0) {
+	if (!holder_enabled() && systemd_move_to_new_cgroup(cause) < 0) {
 		log_debug("%s: moving pane to new cgroup failed: %s",
 		    __func__, *cause);
 		free (*cause);
