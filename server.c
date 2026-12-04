@@ -254,8 +254,12 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 
 	server_acl_init();
 
+	resume_restore();
+	resume_start();
+
 	server_add_accept(0);
 	proc_loop(server_proc, server_loop);
+	resume_remove();
 
 	job_kill_all();
 	prompt_save_history();
@@ -281,6 +285,7 @@ server_loop(void)
 	} while (items != 0);
 
 	server_client_loop();
+	resume_loop();
 
 	if (!options_get_number(global_options, "exit-empty") && !server_exit)
 		return (0);

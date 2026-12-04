@@ -3726,6 +3726,8 @@ void		 winlink_stack_remove(struct winlink_stack *, struct winlink *);
 struct window	*window_find_by_id_str(const char *);
 struct window	*window_find_by_id(u_int);
 void		 window_update_activity(struct window *);
+void		 window_get_next_ids(u_int *, u_int *);
+void		 window_set_next_ids(u_int, u_int);
 struct window	*window_create(u_int, u_int, u_int, u_int);
 void		 window_pane_set_event(struct window_pane *);
 void		 window_pane_wait_finish(struct window_pane *);
@@ -4248,6 +4250,13 @@ pid_t		 holder_get_pid(struct window_pane *);
 int		 holder_adopt(struct window_pane *, const char *, char **);
 __dead void	 holder_exec_main(int, char **);
 __dead void	 holder_main(pid_t, const char *, const char *);
+
+/* resume.c */
+void		 resume_save(void);
+void		 resume_remove(void);
+void		 resume_start(void);
+void		 resume_loop(void);
+u_int		 resume_restore(void);
 
 /* spawn.c */
 struct winlink	*spawn_window(struct spawn_context *, char **);

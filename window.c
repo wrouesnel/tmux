@@ -406,6 +406,24 @@ window_update_activity(struct window *w)
 	alerts_queue(w, WINDOW_ACTIVITY);
 }
 
+/* Get the next window and pane IDs. */
+void
+window_get_next_ids(u_int *window_id, u_int *pane_id)
+{
+	if (window_id != NULL)
+		*window_id = next_window_id;
+	if (pane_id != NULL)
+		*pane_id = next_window_pane_id;
+}
+
+/* Set the next window and pane IDs, when restoring a server. */
+void
+window_set_next_ids(u_int window_id, u_int pane_id)
+{
+	next_window_id = window_id;
+	next_window_pane_id = pane_id;
+}
+
 struct window *
 window_create(u_int sx, u_int sy, u_int xpixel, u_int ypixel)
 {

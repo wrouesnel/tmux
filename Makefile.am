@@ -194,6 +194,7 @@ dist_tmux_SOURCES = \
 	prompt-history.c \
 	prompt.c \
 	regsub.c \
+	resume.c \
 	resize.c \
 	screen-redraw.c \
 	screen-write.c \
