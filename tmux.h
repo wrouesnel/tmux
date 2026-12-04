@@ -4238,7 +4238,10 @@ struct style_range *style_ranges_get_range(struct style_ranges *, u_int);
 
 /* holder.c */
 #define HOLDER_ARGV1 "--pane-holder"
-#define RESUMABLE_VERSION VERSION "-r1"
+#define RESUMABLE_REVISION 1
+#define RESUMABLE_STR(x) #x
+#define RESUMABLE_XSTR(x) RESUMABLE_STR(x)
+#define RESUMABLE_VERSION VERSION "-r" RESUMABLE_XSTR(RESUMABLE_REVISION)
 struct holder;
 const char	*holder_dir(void);
 int		 holder_enabled(void);
