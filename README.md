@@ -49,11 +49,14 @@ sudo add-apt-repository ppa:w-rouesnel/tmux-resumable
 sudo apt install tmux
 ```
 
-To go back to Ubuntu's tmux:
+To go back to Ubuntu's tmux, remove the PPA and downgrade to the newest
+version Ubuntu has. (`ppa-purge` doesn't work here: it can't find PPAs added
+by current versions of `add-apt-repository`.)
 
 ```sh
-sudo apt install ppa-purge
-sudo ppa-purge ppa:w-rouesnel/tmux-resumable
+sudo add-apt-repository --remove ppa:w-rouesnel/tmux-resumable
+sudo apt update
+sudo apt install --allow-downgrades "tmux=$(apt-cache madison tmux | awk 'NR==1{print $3}')"
 ```
 
 ### Fedora 43 to 45, and RHEL 8 to 10 (and Rocky, AlmaLinux)
