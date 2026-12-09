@@ -18,7 +18,7 @@ rm -rf "$WORK"
 mkdir -p "$WORK/SOURCES" "$WORK/SPECS"
 (cd "$SRC" && git archive --format=tar --prefix="tmux-$VERSION-r$REV/" HEAD) |
     gzip -9n >"$WORK/SOURCES/tmux-$VERSION-r$REV.tar.gz"
-cp "$SRC/packaging/rpm/tmux@.service" "$SRC/packaging/rpm/README.polkit" \
+cp "$SRC/packaging/rpm/tmux@.service" "$SRC/packaging/rpm/README.polkit" "$SRC/packaging/rpm/tmux.tmpfiles" \
     "$WORK/SOURCES/"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@REVISION@/$REV/g" \
     -e "s/@COMMIT@/$COMMIT/g" -e "s/@DATE@/$DATE/g" \

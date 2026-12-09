@@ -12,6 +12,7 @@ URL:            https://github.com/wrouesnel/tmux
 Source0:        tmux-@VERSION@-r@REVISION@.tar.gz
 Source2:        tmux@.service
 Source3:        README.polkit
+Source4:        tmux.tmpfiles
 
 BuildRequires:  autoconf
 BuildRequires:  automake
@@ -58,6 +59,9 @@ sh autogen.sh
 %install
 %make_install
 install -Dpm 644 %{SOURCE2} %{buildroot}%{_unitdir}/tmux@.service
+# Keep systemd-tmpfiles-clean from ageing out idle server sockets and the
+# <socket>.d state directories under /tmp/tmux-*.
+install -Dpm 644 %{SOURCE4} %{buildroot}%{_tmpfilesdir}/tmux.conf
 
 
 %check
@@ -91,6 +95,7 @@ fi
 %{_bindir}/tmux
 %{_mandir}/man1/tmux.1.*
 %{_unitdir}/tmux@.service
+%{_tmpfilesdir}/tmux.conf
 
 %changelog
 * @DATE@ Will Rouesnel <wrouesnel@wrouesnel.com> - 1:@VERSION@-1.r@REVISION@

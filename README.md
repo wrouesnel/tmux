@@ -110,6 +110,17 @@ the server's cgroup rather than getting a scope each, so systemd-oomd or
 stopping the server's unit takes them down with the server. The packages
 don't have this limitation.
 
+The packages also install `/usr/lib/tmpfiles.d/tmux.conf` (`x /tmp/tmux-*`),
+as Ubuntu's tmux does, so `systemd-tmpfiles-clean` never ages out the server
+socket or its saved state. The static binary doesn't. Where `/tmp` is
+cleaned by age and no tmux package provides that file, add it yourself:
+
+```sh
+echo 'x /tmp/tmux-*' | sudo tee /etc/tmpfiles.d/tmux.conf
+```
+
+A server that has lost its socket gets it back with `pkill -USR1 -x tmux`.
+
 ## Switching an existing tmux
 
 A tmux server keeps running the binary it was started from. After installing,
