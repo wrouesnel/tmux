@@ -90,7 +90,7 @@ key `2A12 8435 A6FE 8BD7 51AA 5787 2095 9AB8 0709 6ADB`, which also signs the
 PPA. To check and install a download:
 
 ```sh
-R=3.8-r1 A=amd64
+R=3.8-r2 A=amd64
 B=https://github.com/wrouesnel/tmux/releases/download/$R
 curl -fLO $B/tmux-$R-linux-$A.gz -fLO $B/SHA256SUMS -fLO $B/SHA256SUMS.asc
 gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 2A128435A6FE8BD751AA578720959AB807096ADB
@@ -164,7 +164,7 @@ binary without closing any pane, for example after an upgrade.
 tmux display-message -p '#{server_resumable}|#{resumable_version}'
 ```
 
-This prints `|` from stock tmux, and `1|3.8-r1` from a fork server whose new
+This prints `|` from stock tmux, and `1|3.8-r2` from a fork server whose new
 panes survive a crash (`0|...` if resuming is off). Set the `resumable`
 server option off to start new panes without a holder.
 

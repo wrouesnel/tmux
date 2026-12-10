@@ -14,8 +14,8 @@ Over any client connection, including control mode:
 | Result     | Meaning                                                        |
 |------------|----------------------------------------------------------------|
 | `\|`       | stock tmux (unknown formats expand to nothing)                 |
-| `0\|3.8-r1` | this fork, but `resumable` is off or the state dir is unusable |
-| `1\|3.8-r1` | this fork, and panes created now survive a server crash        |
+| `0\|3.8-r2` | this fork, but `resumable` is off or the state dir is unusable |
+| `1\|3.8-r2` | this fork, and panes created now survive a server crash        |
 
 `resumable_version` is `<upstream release>-r<N>`. `#{version}` and `tmux -V`
 stay as upstream's, so plugin version checks keep working. The per-pane format
