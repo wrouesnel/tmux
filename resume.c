@@ -70,14 +70,7 @@ static TAILQ_HEAD(, resume_kick) resume_kicks =
     TAILQ_HEAD_INITIALIZER(resume_kicks);
 static struct event	 resume_kick_timer;
 
-/* Output buffer. */
-struct resume_buf {
-	char	*data;
-	size_t	 size;
-	size_t	 space;
-};
-
-static void
+void
 resume_buf_add(struct resume_buf *rb, const void *data, size_t size)
 {
 	if (rb->size + size + 1 > rb->space) {
@@ -89,13 +82,13 @@ resume_buf_add(struct resume_buf *rb, const void *data, size_t size)
 	rb->data[rb->size] = '\0';
 }
 
-static void
+void
 resume_buf_str(struct resume_buf *rb, const char *s)
 {
 	resume_buf_add(rb, s, strlen(s));
 }
 
-static void printflike(2, 3)
+void
 resume_buf_printf(struct resume_buf *rb, const char *fmt, ...)
 {
 	va_list	 ap;
@@ -109,7 +102,7 @@ resume_buf_printf(struct resume_buf *rb, const char *fmt, ...)
 }
 
 /* Add an escaped field with a leading space. */
-static void
+void
 resume_buf_field_data(struct resume_buf *rb, const char *s, size_t size)
 {
 	static const char	 hex[] = "0123456789ABCDEF";
@@ -142,13 +135,13 @@ resume_buf_field_data(struct resume_buf *rb, const char *s, size_t size)
 	}
 }
 
-static void
+void
 resume_buf_field(struct resume_buf *rb, const char *s)
 {
 	resume_buf_field_data(rb, s, s == NULL ? 0 : strlen(s));
 }
 
-static void
+void
 resume_buf_number(struct resume_buf *rb, long long n)
 {
 	resume_buf_printf(rb, " %lld", n);
@@ -790,9 +783,6 @@ resume_restore_screen(struct window_pane *wp)
 		hist = resume_read(path, &size);
 		free(path);
 	}
-	if (data == NULL && hist == NULL)
-		return;
-
 	/* Collect history lines, keeping only the last history-limit. */
 	for (line = hist; line != NULL && *line != '\0'; line = next) {
 		if ((next = strchr(line, '\n')) != NULL)
@@ -1590,7 +1580,8 @@ resume_restore(void)
 	struct window_pane	*wp;
 	u_int			*ids;
 	char			*path, *data, *line, *next, *f[RESUME_MAX_FIELDS];
-	char			*stale, *cp, *restoring;
+	char			*stale, *cp, *restoring, *import;
+	const char		*dir;
 	size_t			 size;
 	u_int			 n, nw, np;
 	int			 ok = 0;
@@ -1749,6 +1740,21 @@ resume_restore(void)
 	resume_kick_start();
 	resume_save();
 
+	/*
+	 * A server adopted from stock tmux (adopt.c) leaves its options,
+	 * hooks and environment as commands. Queue them now so they run before
+	 * the configuration file, as restored state does.
+	 */
+	if ((dir = holder_dir()) != NULL) {
+		xasprintf(&import, "%s/import.conf", dir);
+		if (access(import, R_OK) == 0) {
+			load_cfg(import, NULL, NULL, NULL, CMD_PARSE_QUIET,
+			    NULL);
+			unlink(import);
+		}
+		free(import);
+	}
+
 	/* The new state is written, so the restore is finished. */
 	unlink(restoring);
 	free(restoring);
@@ -1761,7 +1767,7 @@ static struct event	 resume_restart_timer;
 static u_int		 resume_restart_tries;
 
 /* Quote a string for both POSIX sh and fish. */
-static char *
+char *
 resume_quote(const char *s)
 {
 	struct resume_buf	rb = { 0 };

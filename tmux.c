@@ -402,6 +402,8 @@ main(int argc, char **argv)
 
 	if (argc > 1 && strcmp(argv[1], HOLDER_ARGV1) == 0)
 		holder_exec_main(argc, argv);
+	if (argc > 1 && strcmp(argv[1], ADOPT_GRAB_ARGV1) == 0)
+		adopt_grab_main(argc, argv);
 
 	if (setlocale(LC_CTYPE, "en_US.UTF-8") == NULL &&
 	    setlocale(LC_CTYPE, "C.UTF-8") == NULL) {
@@ -580,6 +582,10 @@ main(int argc, char **argv)
 	}
 	socket_path = path;
 	free(label);
+
+	/* Adopting a stock server runs outside any server. */
+	if (argc > 0 && strcmp(argv[0], "adopt-server") == 0)
+		exit(adopt_main(argc, argv));
 
 	/* Pass control to the client. */
 	exit(client_main(osdep_event_init(), argc, argv, flags, feat));

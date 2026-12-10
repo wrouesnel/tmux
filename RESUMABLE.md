@@ -127,6 +127,61 @@ change, run the old binary instead:
 Killing a fork server with SIGKILL and starting the new binary also works,
 because restore is the same path as crash recovery.
 
+### Adopting a stock server (`adopt-server`)
+
+`tmux -S <socket> adopt-server [-n] [-s command]` turns a running stock tmux
+server (3.2 or later) on that socket into a fork server, without restarting
+any pane's program. It runs outside any server, including from a pane of the
+server being adopted (`adopt.c`):
+
+1. It reads the stock server's sessions, windows, panes, layouts, options,
+   hooks, environments and paste buffers. Every command goes through the
+   stock server's own binary (`/proc/<pid>/exe`): 3.8 clients can't attach
+   to servers older than 3.6, and the binary may have been replaced since.
+2. It copies each pane's pty master out of the stock server with
+   `pidfd_getfd(2)` (Linux 5.6 or later). That needs ptrace access to the
+   server, which Yama's default `ptrace_scope` of 1 refuses to normal users.
+   In that case it runs `<command> <tmux> --adopt-grab <pid> <uid> <socket>`
+   with `sudo` (or the `-s` command). The helper takes the masters, drops to
+   the user and passes them back over a unix socket. It does nothing else.
+3. It starts a holder for each pane. An adopted holder isn't the program's
+   parent, so it watches the program with a pidfd. Its exit status can't be
+   collected and is reported as 0.
+4. It creates `<socket>.d/adopting` and detaches every client. Normal
+   clients run a loop that waits for that file to go, then reattaches them to
+   the same session. Control clients just get `%exit`.
+5. A control client attaches and turns every pane off
+   (`refresh-client -A %N:off`, in the same command list as the attach;
+   turning off a pane with output queued crashes servers before 3.8). With no
+   other client attached, servers from 3.4 stop reading the panes, so the
+   capture that follows is exact. Output written after that waits in the pty.
+   3.2 and 3.3 keep reading, so output written during the capture may be lost
+   there. The result line says `exact` or `lossy`.
+6. It captures every pane, kills the stock server with SIGKILL, and writes
+   the saved state: the structure as `state`, each pane's history, screen,
+   cursor and modes as a journal to replay, and options, hooks and
+   environments as `import.conf`. It then starts a fork server with the stock
+   server's environment and config files. That server restores everything as
+   after a crash and runs `import.conf` before the config files.
+
+Output on stdout is one line: `ok <sessions> <panes> <direct|helper>
+<exact|lossy>`, or `error <code> <message>`. The codes are `not-linux`,
+`kernel-too-old`, `no-server`, `already-resumable`, `version-too-old`,
+`other-user`, `not-adoptable` and `helper-unavailable`. `-n` checks and
+prints the same line without changing anything.
+
+The exit status is:
+- 0: adopted.
+- 1: failed with the stock server still running. Anything changed is put
+  back, and clients reattach to it.
+- 2: failed after the stock server was killed. The panes are held, and
+  starting a server on the socket (`start-server`, or any command that starts
+  one) restores them.
+
+Not carried over: key bindings made at runtime (the new server loads the
+stock server's config files), client state, copy mode, and the stock-only
+state listed under limitations below.
+
 ## Known limitations
 
 - Only panes started by this fork are resumable. Panes of a stock server

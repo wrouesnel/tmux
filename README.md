@@ -124,9 +124,32 @@ A server that has lost its socket gets it back with `pkill -USR1 -x tmux`.
 ## Switching an existing tmux
 
 A tmux server keeps running the binary it was started from. After installing,
-sessions already running stay on the old server, which isn't resumable; start
-new ones after that server has ended to get resumable panes. Clients of either
-version can talk to servers of the other.
+sessions already running stay on the old server, which isn't resumable.
+
+To make that server resumable without restarting anything in it, adopt it:
+
+```sh
+tmux adopt-server -n    # check first: prints "ok ..." or "error ..."
+tmux adopt-server       # add -L name or -S path for another socket
+```
+
+Every session, window, pane, layout, option, buffer, screen and scrollback
+moves to a fork server, and the programs in the panes keep running. Attached
+terminals blank for about a second and come back on the same session. This
+works from a pane of that server too. It needs Linux 5.6 or later and a stock
+server from tmux 3.2 on. From 3.4, no output is lost. With 3.2 and 3.3,
+output written during the second or so it takes may be. Taking the panes'
+terminals from the old server needs root on most distributions, so it runs
+a small helper with `sudo` and may ask for your password. Key bindings made
+at runtime don't carry over; the new server loads the same config files as
+the old one. [RESUMABLE.md](RESUMABLE.md) has the details.
+
+Clients and servers of different versions don't always work together.
+Clients from 3.6 onwards work with this fork's server, and its clients work
+with 3.6 servers. A 3.8 client can't attach to a 3.5 or older server (other
+commands work), and a client older than 3.6 can't talk to a 3.8 server at
+all. So after installing over tmux 3.4 (Ubuntu 24.04), adopt the running
+server, or end it before attaching with the new `tmux`.
 
 Going back is the same in reverse. A fork server keeps working after a
 downgrade. Its panes outlive a crash only while the fork's binary is still

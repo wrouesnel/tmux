@@ -56,6 +56,7 @@
 #define HOLDER_FD_MASTER 3
 #define HOLDER_FD_LISTEN 4
 #define HOLDER_FD_CONN 5
+#define HOLDER_FD_PIDFD 6	/* adopted program only */
 
 #define HOLDER_TIMEOUT 5000	/* milliseconds */
 #define HOLDER_RELEASE_TIMEOUT 500 /* milliseconds */
@@ -576,8 +577,132 @@ holder_spawn(struct window_pane *wp, int *fd, char *tty, struct winsize *ws,
 	execl("/proc/self/exe", "tmux: pane holder", HOLDER_ARGV1, idstr,
 	    pidstr, path, tmp, (char *)NULL);
 #endif
-	holder_main(pid, path, tmp);
+	holder_main(pid, path, tmp, -1);
 	/* NOTREACHED */
+}
+
+/*
+ * Start a holder for a program that is already running on another server's
+ * pty (see adopt.c). mfd is a copy of the pty master and pidfd refers to the
+ * program. Called outside any server. Returns the holder's pid and sets
+ * *path to its socket, or returns -1.
+ */
+pid_t
+holder_spawn_adopted(u_int id, pid_t pid, int mfd, int pidfd,
+    const char *tty, char **path, char **cause)
+{
+	struct sockaddr_un	 sa;
+	int			 lfd, ok[2], tmpfd[3];
+	pid_t			 hpid;
+	char			*hpath, pidstr[32], idstr[32], c;
+	mode_t			 mask;
+	ssize_t			 n;
+
+	if (pipe(ok) != 0) {
+		xasprintf(cause, "pipe failed: %s", strerror(errno));
+		return (-1);
+	}
+	fcntl(ok[1], F_SETFD, FD_CLOEXEC);
+
+	switch (hpid = fork()) {
+	case -1:
+		xasprintf(cause, "fork failed: %s", strerror(errno));
+		close(ok[0]);
+		close(ok[1]);
+		return (-1);
+	case 0:
+		break;
+	default:
+		/* EOF means the holder exec'd; a byte means it failed. */
+		close(ok[1]);
+		do
+			n = read(ok[0], &c, 1);
+		while (n == -1 && errno == EINTR);
+		close(ok[0]);
+		if (n != 0) {
+			xasprintf(cause, "pane holder for %%%u failed to start",
+			    id);
+			waitpid(hpid, NULL, 0);
+			return (-1);
+		}
+		*path = holder_path(hpid);
+		return (hpid);
+	}
+
+	/* Holder. */
+	close(ok[0]);
+	setsid();
+#if defined(HAVE_SYSTEMD) && defined(ENABLE_CGROUPS)
+	{
+		char	*cgcause = NULL;
+
+		if (systemd_move_to_new_cgroup(&cgcause) < 0)
+			free(cgcause);
+	}
+#endif
+
+	hpath = holder_path(getpid());
+	unlink(hpath);
+	lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (lfd == -1 || holder_sockaddr(hpath, &sa) != 0)
+		goto fail;
+	mask = umask(S_IXUSR|S_IRWXG|S_IRWXO);
+	if (bind(lfd, (struct sockaddr *)&sa, sizeof sa) != 0) {
+		umask(mask);
+		goto fail;
+	}
+	umask(mask);
+	if (listen(lfd, 4) != 0)
+		goto fail;
+
+	if ((tmpfd[0] = fcntl(mfd, F_DUPFD, 64)) == -1 ||
+	    (tmpfd[1] = fcntl(lfd, F_DUPFD, 64)) == -1 ||
+	    (tmpfd[2] = fcntl(pidfd, F_DUPFD, 64)) == -1 ||
+	    (ok[1] = fcntl(ok[1], F_DUPFD_CLOEXEC, 64)) == -1)
+		goto fail;
+	if (dup2(tmpfd[0], HOLDER_FD_MASTER) == -1 ||
+	    dup2(tmpfd[1], HOLDER_FD_LISTEN) == -1 ||
+	    dup2(tmpfd[2], HOLDER_FD_PIDFD) == -1)
+		goto fail;
+	close(HOLDER_FD_CONN);
+	for (n = HOLDER_FD_PIDFD + 1; n < 64; n++)
+		close(n);
+	close(tmpfd[0]);
+	close(tmpfd[1]);
+	close(tmpfd[2]);
+	{
+		int	fd;
+
+		/* Close everything else except the status pipe. */
+		for (fd = 64; fd < 1024; fd++) {
+			if (fd != ok[1])
+				close(fd);
+		}
+	}
+	if ((n = open("/dev/null", O_RDWR)) != -1) {
+		dup2(n, STDIN_FILENO);
+		dup2(n, STDOUT_FILENO);
+		dup2(n, STDERR_FILENO);
+		if (n > STDERR_FILENO && n != HOLDER_FD_MASTER &&
+		    n != HOLDER_FD_LISTEN && n != HOLDER_FD_PIDFD)
+			close(n);
+	}
+
+	xsnprintf(pidstr, sizeof pidstr, "%ld", (long)pid);
+	xsnprintf(idstr, sizeof idstr, "%%%u", id);
+	chdir("/");
+#ifdef __linux__
+	execl("/proc/self/exe", "tmux: pane holder", HOLDER_ARGV1, idstr,
+	    pidstr, hpath, tty, "adopted", (char *)NULL);
+	goto fail;
+#else
+	close(ok[1]);
+	holder_main(pid, hpath, tty, HOLDER_FD_PIDFD);
+#endif
+
+fail:
+	write(ok[1], "x", 1);
+	_exit(1);
 }
 
 /* Holder state. */
@@ -602,26 +727,34 @@ __dead void
 holder_exec_main(int argc, char **argv)
 {
 	pid_t	pid;
+	int	pidfd = -1;
 
-	if (argc != 6)
+	if (argc == 7 && strcmp(argv[6], "adopted") == 0)
+		pidfd = HOLDER_FD_PIDFD;
+	else if (argc != 6)
 		_exit(1);
 	pid = (pid_t)strtol(argv[3], NULL, 10);
 	if (pid <= 0)
 		_exit(1);
-	holder_main(pid, argv[4], argv[5]);
+	holder_main(pid, argv[4], argv[5], pidfd);
 }
 
-/* Holder main loop. */
+/*
+ * Holder main loop. pidfd is -1 if the program is our child. Otherwise the
+ * program was adopted from another server (see adopt.c): it is not our
+ * child, there is no server connection yet, and pidfd tells us when it
+ * exits. Its exit status can't be collected, so it is reported as 0.
+ */
 __dead void
-holder_main(pid_t pid, const char *path, const char *tty)
+holder_main(pid_t pid, const char *path, const char *tty, int pidfd)
 {
 	struct sigaction	 sa;
-	struct pollfd		 pfd[3];
+	struct pollfd		 pfd[4];
 	struct holder_msg	 msg;
 	sigset_t		 set;
 	int			 lfd = HOLDER_FD_LISTEN, cfd = HOLDER_FD_CONN;
 	int			 mfd = HOLDER_FD_MASTER, nfd, status = 0;
-	int			 exited = 0, sent = 0;
+	int			 exited = 0, sent = 0, il, ic, ip;
 	uid_t			 uid;
 	gid_t			 gid;
 	pid_t			 r;
@@ -657,9 +790,17 @@ holder_main(pid_t pid, const char *path, const char *tty)
 	sigemptyset(&set);
 	sigprocmask(SIG_SETMASK, &set, NULL);
 	holder_sigchld = 1;	/* check once in case it already exited */
+	if (pidfd != -1)
+		cfd = -1;
 
 	for (;;) {
-		if (holder_sigchld) {
+		if (pidfd != -1 && holder_sigchld) {
+			holder_sigchld = 0;
+			while (read(holder_sigpipe[0], &c, 1) == 1)
+				/* nothing */;
+			while (waitpid(WAIT_ANY, NULL, WNOHANG) > 0)
+				/* nothing */;
+		} else if (holder_sigchld) {
 			holder_sigchld = 0;
 			while (read(holder_sigpipe[0], &c, 1) == 1)
 				/* nothing */;
@@ -693,12 +834,20 @@ holder_main(pid_t pid, const char *path, const char *tty)
 		}
 
 		nfd = 0;
+		ic = ip = -1;
 		pfd[nfd].fd = holder_sigpipe[0];
 		pfd[nfd++].events = POLLIN;
+		il = nfd;
 		pfd[nfd].fd = lfd;
 		pfd[nfd++].events = POLLIN;
 		if (cfd != -1) {
+			ic = nfd;
 			pfd[nfd].fd = cfd;
+			pfd[nfd++].events = POLLIN;
+		}
+		if (pidfd != -1 && !exited) {
+			ip = nfd;
+			pfd[nfd].fd = pidfd;
 			pfd[nfd++].events = POLLIN;
 		}
 		if (poll(pfd, nfd, -1) == -1) {
@@ -707,7 +856,16 @@ holder_main(pid_t pid, const char *path, const char *tty)
 			_exit(1);
 		}
 
-		if (pfd[1].revents & POLLIN) {
+		if (ip != -1 && (pfd[ip].revents & (POLLIN|POLLHUP|POLLERR))) {
+			/* The adopted program has exited. */
+			exited = 1;
+			status = 0;
+			close(pidfd);
+			pidfd = -2;	/* no longer -1: still adopted */
+			continue;
+		}
+
+		if (pfd[il].revents & POLLIN) {
 			r = accept(lfd, NULL, NULL);
 			if (r != -1) {
 				if (getpeereid(r, &uid, &gid) != 0 ||
@@ -733,7 +891,7 @@ holder_main(pid_t pid, const char *path, const char *tty)
 			}
 		}
 
-		if (cfd != -1 && nfd == 3 && (pfd[2].revents & (POLLIN|POLLHUP|POLLERR))) {
+		if (ic != -1 && (pfd[ic].revents & (POLLIN|POLLHUP|POLLERR))) {
 			if (holder_recv(cfd, &msg, NULL, 0) != 0) {
 				/*
 				 * Server gone without releasing us: it

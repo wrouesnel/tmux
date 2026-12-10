@@ -4238,6 +4238,7 @@ struct style_range *style_ranges_get_range(struct style_ranges *, u_int);
 
 /* holder.c */
 #define HOLDER_ARGV1 "--pane-holder"
+#define ADOPT_GRAB_ARGV1 "--adopt-grab"
 #define RESUMABLE_REVISION 1
 #define RESUMABLE_STR(x) #x
 #define RESUMABLE_XSTR(x) RESUMABLE_STR(x)
@@ -4254,9 +4255,28 @@ const char	*holder_get_path(struct window_pane *);
 pid_t		 holder_get_pid(struct window_pane *);
 int		 holder_adopt(struct window_pane *, const char *, char **);
 __dead void	 holder_exec_main(int, char **);
-__dead void	 holder_main(pid_t, const char *, const char *);
+__dead void	 holder_main(pid_t, const char *, const char *, int);
+pid_t		 holder_spawn_adopted(u_int, pid_t, int, int, const char *,
+		     char **, char **);
+
+/* adopt.c */
+int		 adopt_main(int, char **);
+__dead void	 adopt_grab_main(int, char **);
 
 /* resume.c */
+struct resume_buf {
+	char	*data;
+	size_t	 size;
+	size_t	 space;
+};
+void	 resume_buf_add(struct resume_buf *, const void *, size_t);
+void	 resume_buf_str(struct resume_buf *, const char *);
+void printflike(2, 3) resume_buf_printf(struct resume_buf *, const char *,
+	     ...);
+void	 resume_buf_field_data(struct resume_buf *, const char *, size_t);
+void	 resume_buf_field(struct resume_buf *, const char *);
+void	 resume_buf_number(struct resume_buf *, long long);
+char	*resume_quote(const char *);
 void		 resume_save(void);
 void		 resume_remove(void);
 void		 resume_start(void);
