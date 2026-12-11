@@ -911,6 +911,48 @@ adopt_quote(struct resume_buf *rb, const char *s)
 }
 
 /*
+ * Check an option value against this tmux's option table, because a stock
+ * server may hold values this version rejects. "none" is how older versions
+ * show an unset colour; the same unset is "" in options that are now
+ * strings, such as cursor-colour. Other values this version rejects are left
+ * out, with one warning for each option and value. Returns 0 to leave the
+ * option out.
+ */
+static int
+adopt_option_value(const char *name, char **value)
+{
+	static char	**warned;
+	static u_int	  nwarned;
+	char		 *cause = NULL, *cause2 = NULL, *key;
+	u_int		  i;
+
+	if (options_check_value(name, *value, &cause) != -1)
+		return (1);
+	if (strcmp(*value, "none") == 0 &&
+	    options_check_value(name, "", &cause2) == 0) {
+		free(cause);
+		free(*value);
+		*value = xstrdup("");
+		return (1);
+	}
+	free(cause2);
+
+	xasprintf(&key, "%s=%s", name, *value);
+	for (i = 0; i < nwarned; i++) {
+		if (strcmp(warned[i], key) == 0)
+			break;
+	}
+	if (i == nwarned) {
+		adopt_log("not carrying over option %s: %s", name, cause);
+		warned = xreallocarray(warned, nwarned + 1, sizeof *warned);
+		warned[nwarned++] = key;
+	} else
+		free(key);
+	free(cause);
+	return (0);
+}
+
+/*
  * Turn a scope's options into set-option commands. show-options lists the
  * names; each value is then read raw with show-options -v and quoted here,
  * because how show-options quotes values differs between versions.
@@ -975,6 +1017,10 @@ adopt_options(struct resume_buf *rb, const char *flags, const char *target)
 		if (len != 0 && cp[len - 1] == '\n')
 			len--;
 		value = xstrndup(cp, len);
+		if (!adopt_option_value(names[i], &value)) {
+			free(value);
+			continue;
+		}
 		resume_buf_printf(rb, "set-option -q%s", setflags + 1);
 		if (target != NULL)
 			resume_buf_printf(rb, " -t '%s'", target);

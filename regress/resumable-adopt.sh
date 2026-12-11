@@ -74,7 +74,7 @@ hist=$($STOCK capture-pane -p -S - -t one:0 | grep -c '^line')
 catpid=$($STOCK display -p -t two '#{pane_pid}')
 statusleft=$($STOCK show -gv status-left)
 
-out=$($FORK adopt-server -s "$ADOPT_HELPER" 2>/dev/null)
+out=$($FORK adopt-server -s "$ADOPT_HELPER" 2>"$TMUX_TMPDIR/adopt.err")
 case "$out" in
 "ok 3 5 "*) ;;
 *) fail "adopt: $out" ;;
@@ -125,6 +125,15 @@ $FORK capture-pane -p -t two | grep -q typed || fail "input lost"
 sleep 1
 [ "$($FORK list-clients -F '#{session_name}')" = one ] ||
 	fail "client did not reattach"
+
+# Nothing from the stock server is rejected by this version: a rejected
+# import shows as a config error in copy mode over the first pane.
+! grep 'not carrying over' "$TMUX_TMPDIR/adopt.err" ||
+	fail "adopt-server left out options"
+[ "$($FORK lsp -a -F '#{pane_in_mode}' | sort -u)" = 0 ] ||
+	fail "config errors shown: $($FORK lsp -a -F '#{pane_in_mode} #{pane_id}' |
+	    awk '$1 == 1 { print $2; exit }' |
+	    xargs -I% $FORK capture-pane -pM -t % | grep -v '^$')"
 
 # A crash after adoption is survived like any other.
 pid=$($FORK display -p '#{pid}')

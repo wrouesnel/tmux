@@ -1273,6 +1273,33 @@ options_from_string_choice(const struct options_table_entry *oe,
 	return (0);
 }
 
+/*
+ * Check whether a value would be accepted for a table option, without
+ * setting it anywhere. Returns 0 if it would, -1 with cause set if not, and 1
+ * if the option is not one this can check (unknown, a user option or an
+ * array).
+ */
+int
+options_check_value(const char *name, const char *value, char **cause)
+{
+	const struct options_table_entry	*oe;
+	struct options				*oo;
+	int					 r;
+
+	for (oe = options_table; oe->name != NULL; oe++) {
+		if (strcmp(oe->name, name) == 0)
+			break;
+	}
+	if (oe->name == NULL || (oe->flags & OPTIONS_TABLE_IS_ARRAY))
+		return (1);
+
+	oo = options_create(NULL);
+	options_default(oo, oe);
+	r = options_from_string(oo, oe, name, value, 0, cause);
+	options_free(oo);
+	return (r == 0 ? 0 : -1);
+}
+
 int
 options_from_string(struct options *oo, const struct options_table_entry *oe,
     const char *name, const char *value, int append, char **cause)
