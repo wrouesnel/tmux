@@ -22,7 +22,10 @@ unset TMUX TMUX_PANE
 S=$TMUX_TMPDIR/sock
 STOCK="$STOCK_TMUX -S $S"
 FORK="$TEST_TMUX -S $S"
-trap '$FORK kill-server 2>/dev/null; $STOCK kill-server 2>/dev/null; rm -rf "$TMUX_TMPDIR"' 0 1 15
+# Pane holders outlive their server by design, so a test that stops after
+# a crash would leave them running: end any under this test's directory.
+trap '$FORK kill-server 2>/dev/null; $STOCK kill-server 2>/dev/null; pkill -f -- "--pane-holder .* $TMUX_TMPDIR/" 2>/dev/null;
+    rm -rf "$TMUX_TMPDIR"' 0 1 2 15
 
 fail() {
 	echo "resumable-adopt: $*" >&2

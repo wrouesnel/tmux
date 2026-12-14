@@ -11,7 +11,10 @@ TMUX_TMPDIR=$(mktemp -d)
 export TMUX_TMPDIR
 unset TMUX TMUX_PANE
 TMUX="$TEST_TMUX -Ltest -f/dev/null"
-trap '$TMUX kill-server 2>/dev/null; rm -rf "$TMUX_TMPDIR"' 0 1 15
+# Pane holders outlive their server by design, so a test that stops after
+# a crash would leave them running: end any under this test's directory.
+trap '$TMUX kill-server 2>/dev/null; pkill -f -- "--pane-holder .* $TMUX_TMPDIR/" 2>/dev/null;
+    rm -rf "$TMUX_TMPDIR"' 0 1 2 15
 
 fail() {
 	echo "resumable-restart: $*" >&2
