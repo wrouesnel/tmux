@@ -90,7 +90,7 @@ key `2A12 8435 A6FE 8BD7 51AA 5787 2095 9AB8 0709 6ADB`, which also signs the
 PPA. To check and install a download:
 
 ```sh
-R=3.8-r2 A=amd64
+R=3.8-r3 A=amd64
 B=https://github.com/wrouesnel/tmux/releases/download/$R
 curl -fLO $B/tmux-$R-linux-$A.gz -fLO $B/SHA256SUMS -fLO $B/SHA256SUMS.asc
 gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 2A128435A6FE8BD751AA578720959AB807096ADB
@@ -144,6 +144,13 @@ a small helper with `sudo` and may ask for your password. Key bindings made
 at runtime don't carry over; the new server loads the same config files as
 the old one. [RESUMABLE.md](RESUMABLE.md) has the details.
 
+Use 3.8-r3 or later for this (`tmux adopt-server -V` prints the version;
+earlier releases reject it). 3.8-r2 couldn't adopt a server with more than
+about 25 panes, and if the old server died partway through, it lost every
+program. Now the programs are always kept: if something goes wrong
+mid-switch, they come back, at worst without their screens, or in a session
+named `rescued` without their layout.
+
 Clients and servers of different versions don't always work together.
 Clients from 3.6 onwards work with this fork's server, and its clients work
 with 3.6 servers. A 3.8 client can't attach to a 3.5 or older server (other
@@ -164,7 +171,7 @@ binary without closing any pane, for example after an upgrade.
 tmux display-message -p '#{server_resumable}|#{resumable_version}'
 ```
 
-This prints `|` from stock tmux, and `1|3.8-r2` from a fork server whose new
+This prints `|` from stock tmux, and `1|3.8-r3` from a fork server whose new
 panes survive a crash (`0|...` if resuming is off). Set the `resumable`
 server option off to start new panes without a holder.
 
