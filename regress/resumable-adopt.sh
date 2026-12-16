@@ -113,7 +113,7 @@ $FORK capture-pane -p -a -t one:alt | sed -n 2p | grep -q '^  main-text' ||
 # written while the panes are captured may be lost).
 sleep 1
 case "$out" in
-*" lossy") gaps= ;;
+*" lossy "*) gaps= ;;
 *) gaps=$($FORK capture-pane -p -S - -t one:ticks.0 | awk '/^tick/{n=$2;
     if (p && n != p + 1) print p "->" n; p = n }') ;;
 esac
@@ -196,7 +196,7 @@ spid=$($STOCK display -p '#{pid}')
 out=$($FORK adopt-server -s "$ADOPT_HELPER" 2>"$TMUX_TMPDIR/err")
 wait
 case "$out" in
-"ok "*" lossy") ;;
+"ok "*" lossy "*) ;;
 *) fail "adopt after the stock server died: $out" ;;
 esac
 for p in $pids; do

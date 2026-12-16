@@ -1928,12 +1928,16 @@ adopt_main(int argc, char **argv)
 
 	(void)fd;
 	for (opt = 1; opt < argc; opt++) {
-		if (strcmp(argv[opt], "-n") == 0)
+		if (strcmp(argv[opt], "-V") == 0) {
+			/* This binary's version, without asking any server. */
+			printf("%s\n", RESUMABLE_VERSION);
+			return (0);
+		} else if (strcmp(argv[opt], "-n") == 0)
 			adopt_dry_run = 1;
 		else if (strcmp(argv[opt], "-s") == 0 && opt + 1 < argc)
 			helper = argv[++opt];
 		else {
-			fprintf(stderr, "usage: adopt-server [-n] [-s command]\n");
+			fprintf(stderr, "usage: adopt-server [-nV] [-s command]\n");
 			return (1);
 		}
 	}
@@ -2068,9 +2072,9 @@ adopt_main(int argc, char **argv)
 		    "available", helper));
 
 	if (adopt_dry_run) {
-		return (adopt_result(0, NULL, "%u %u %s %s", adopt_nsessions,
-		    live, direct ? "direct" : "helper",
-		    adopt_exact ? "exact" : "lossy"));
+		return (adopt_result(0, NULL, "%u %u %s %s %s",
+		    adopt_nsessions, live, direct ? "direct" : "helper",
+		    adopt_exact ? "exact" : "lossy", RESUMABLE_VERSION));
 	}
 
 	/* 1. Take the masters. */
@@ -2317,8 +2321,8 @@ adopt_main(int argc, char **argv)
 	unlink(adopt_marker);
 	adopt_log("done: %u sessions, %u panes now resumable", adopt_nsessions,
 	    live);
-	return (adopt_result(0, NULL, "%u %u %s %s", adopt_nsessions, live,
+	return (adopt_result(0, NULL, "%u %u %s %s %s", adopt_nsessions, live,
 	    direct ? "direct" : "helper",
-	    (adopt_exact && !lost) ? "exact" : "lossy"));
+	    (adopt_exact && !lost) ? "exact" : "lossy", RESUMABLE_VERSION));
 #endif
 }

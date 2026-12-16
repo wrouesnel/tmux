@@ -99,8 +99,22 @@ state is moved to `state.stale` and the server starts empty. Holders are never
 released during a failed or partial restore, so the programs are kept for
 another try.
 
+#### Failed restores
+
+`state` is renamed to `state.restoring` while it is restored, and removed
+once the new state is written. If a server starts and finds
+`state.restoring`, the last restore never finished and probably crashed the
+server, so it isn't tried again: it is kept as `state.failed`. Instead the
+programs are rescued from the holders still running. Each holder's command
+line names its pane, program and socket, so the server builds a minimal state
+from them: one window per program in a session named `rescued`, without
+screens, layouts, saved pane files or `import.conf`, since any of those may
+be what crashed. If the rescue crashes too (`state.rescuing` is left
+behind), the next server starts empty and leaves the holders alone.
+
 A clean exit (`kill-server`, the last session closing, SIGTERM) releases all
-holders and removes the state and the `<socket>.d` directory. The socket
+holders and removes the state, any files kept from failed restores, and the
+`<socket>.d` directory. The socket
 itself is left behind, as in upstream tmux.
 
 ### Live restart and upgrade (`server-restart`)
@@ -129,7 +143,7 @@ because restore is the same path as crash recovery.
 
 ### Adopting a stock server (`adopt-server`)
 
-`tmux -S <socket> adopt-server [-n] [-s command]` turns a running stock tmux
+`tmux -S <socket> adopt-server [-nV] [-s command]` turns a running stock tmux
 server (3.2 or later) on that socket into a fork server, without restarting
 any pane's program. It runs outside any server, including from a pane of the
 server being adopted (`adopt.c`):
@@ -157,18 +171,30 @@ server being adopted (`adopt.c`):
    capture that follows is exact. Output written after that waits in the pty.
    3.2 and 3.3 keep reading, so output written during the capture may be lost
    there. The result line says `exact` or `lossy`.
-6. It captures every pane, kills the stock server with SIGKILL, and writes
-   the saved state: the structure as `state`, each pane's history, screen,
-   cursor and modes as a journal to replay, and options, hooks and
-   environments as `import.conf`. It then starts a fork server with the stock
-   server's environment and config files. That server restores everything as
-   after a crash and runs `import.conf` before the config files.
+6. It captures every pane and writes the saved state: the structure as
+   `state`, each pane's history, screen, cursor and modes as a journal to
+   replay, and options, hooks and environments as `import.conf`. It then
+   kills the stock server with SIGKILL, puts `state` in place, and starts a
+   fork server with the stock server's environment and config files. That
+   server restores everything as after a crash and runs `import.conf` before
+   the config files. If it doesn't come up, it is started once more, which
+   rescues the programs if the restore crashed (see "Failed restores" above).
+
+Once the holders have started, they have the programs, so adopt-server
+never stops them unless the stock server is still running. If the stock
+server dies during the switch, adopt-server carries on with whatever it had
+captured and reports `lossy`. It also ignores hangups and interrupts from
+then on, so closing its terminal can't stop it halfway. Commands to the stock
+server are sent in batches, because a client's command line is limited to
+16 KB.
 
 Output on stdout is one line: `ok <sessions> <panes> <direct|helper>
-<exact|lossy>`, or `error <code> <message>`. The codes are `not-linux`,
-`kernel-too-old`, `no-server`, `already-resumable`, `version-too-old`,
-`other-user`, `not-adoptable` and `helper-unavailable`. `-n` checks and
-prints the same line without changing anything.
+<exact|lossy> <version>` (the version, such as `3.8-r3`, from 3.8-r3 on), or
+`error <code> <message>`. The codes are `not-linux`, `kernel-too-old`,
+`no-server`, `already-resumable`, `version-too-old`, `other-user`,
+`not-adoptable` and `helper-unavailable`. `-n` checks and prints the same
+line without changing anything. `-V` prints only this binary's version and
+exits, without contacting a server; releases before 3.8-r3 reject it.
 
 The exit status is:
 - 0: adopted.
