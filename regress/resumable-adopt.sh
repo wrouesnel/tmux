@@ -176,5 +176,33 @@ while [ ! -s "$TMUX_TMPDIR/rc" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); do
 [ "$($FORK lsp -t self:1 -F '#{pane_dead}')" = 0 ] ||
 	fail "adopting pane died"
 kill -0 "$self" || fail "program died adopting from a pane"
+$FORK kill-server
+sleep 1
+
+# A server with more panes than fit in one client command, whose stock
+# server dies during the switch: the programs must still be adopted.
+$STOCK -f/dev/null new -d -s big -x 200 -y 60 'cat' || exit 1
+i=0
+while [ $i -lt 9 ]; do
+	$STOCK neww -t big 'cat' \; split 'cat' \; split 'cat'
+	i=$((i+1))
+done
+pids=$($STOCK lsp -a -F '#{pane_pid}')
+[ "$(echo "$pids" | wc -l)" -gt 25 ] || fail "too few panes"
+spid=$($STOCK display -p '#{pid}')
+: >"$TMUX_TMPDIR/err"
+( i=0; while ! grep -q holding "$TMUX_TMPDIR/err" && [ $i -lt 2000 ]; do
+	sleep 0.005; i=$((i+1)); done; kill -KILL "$spid" ) &
+out=$($FORK adopt-server -s "$ADOPT_HELPER" 2>"$TMUX_TMPDIR/err")
+wait
+case "$out" in
+"ok "*" lossy") ;;
+*) fail "adopt after the stock server died: $out" ;;
+esac
+for p in $pids; do
+	kill -0 "$p" 2>/dev/null || fail "program $p died with the stock server"
+done
+[ "$($FORK lsp -a -F x | wc -l)" = "$(echo "$pids" | wc -l)" ] ||
+	fail "panes missing after the stock server died"
 
 exit 0

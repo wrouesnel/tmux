@@ -185,9 +185,10 @@ adopt_log(const char *fmt, ...)
 	va_end(ap);
 }
 
-/* Run the given tmux command against the socket, collecting stdout. */
+/* Run one tmux client against the socket, collecting stdout. */
 static int
-adopt_tmux(char **args, u_int nargs, char **out, size_t *outlen, char **env)
+adopt_tmux_one(char **args, u_int nargs, char **out, size_t *outlen,
+    char **env)
 {
 	const char	**argv;
 	int		  pfd[2], status, devnull;
@@ -251,6 +252,66 @@ adopt_tmux(char **args, u_int nargs, char **out, size_t *outlen, char **env)
 	if (!WIFEXITED(status))
 		return (-1);
 	return (WEXITSTATUS(status));
+}
+
+/*
+ * Run tmux commands against the socket, collecting stdout. A client sends
+ * its whole command line in one message of at most MAX_IMSGSIZE bytes, so
+ * long command lists are split at their ";" separators and run in batches.
+ * The output is joined in order. Returns the first nonzero status.
+ */
+#define ADOPT_BATCH_SIZE 12288
+static int
+adopt_tmux(char **args, u_int nargs, char **out, size_t *outlen, char **env)
+{
+	struct resume_buf	 rb = { 0 };
+	char			*o;
+	size_t			 olen, size, cmdsize;
+	u_int			 start, end, next, i;
+	int			 r, status = 0;
+
+	size = 0;
+	for (i = 0; i < nargs; i++)
+		size += strlen(args[i]) + 1;
+	if (size <= ADOPT_BATCH_SIZE)
+		return (adopt_tmux_one(args, nargs, out, outlen, env));
+
+	for (start = 0; start < nargs; start = next) {
+		size = 0;
+		end = start;
+		while (end < nargs) {
+			/* The next whole command, without its ";". */
+			cmdsize = 0;
+			for (i = end; i < nargs && strcmp(args[i], ";") != 0;
+			    i++)
+				cmdsize += strlen(args[i]) + 1;
+			if (end != start && size + cmdsize > ADOPT_BATCH_SIZE)
+				break;
+			size += cmdsize + 2;
+			end = i;
+			if (end < nargs)
+				end++;	/* past the ";" */
+		}
+		next = end;
+		if (end > start && strcmp(args[end - 1], ";") == 0)
+			end--;
+		r = adopt_tmux_one(args + start, end - start,
+		    out != NULL ? &o : NULL, &olen, env);
+		if (out != NULL) {
+			resume_buf_add(&rb, o, olen);
+			free(o);
+		}
+		if (r != 0 && status == 0)
+			status = r;
+	}
+	if (out != NULL) {
+		if (rb.data == NULL)
+			rb.data = xstrdup("");
+		*out = rb.data;
+		if (outlen != NULL)
+			*outlen = rb.size;
+	}
+	return (status);
 }
 
 /* Run one command given as a NULL-terminated list. */
@@ -1793,6 +1854,40 @@ adopt_capture(char **out, size_t *outlen)
 	return (r);
 }
 
+/* Whether the stock server is still running (not gone or a zombie). */
+static int
+adopt_server_alive(void)
+{
+	return (kill(adopt_server, 0) == 0 && adopt_ppid(adopt_server) != -1);
+}
+
+/* Do nothing with a signal, so a hangup can't stop a half-done switch. */
+static void
+adopt_signal(__unused int sig)
+{
+}
+
+/* Remove files written for the new server, if it is not going to start. */
+static void
+adopt_unwrite(const char *dir)
+{
+	char	 name[64], *path;
+	u_int	 i;
+
+	for (i = 0; i < adopt_npanes; i++) {
+		xsnprintf(name, sizeof name, "p%u.journal", adopt_panes[i].id);
+		xasprintf(&path, "%s/%s", dir, name);
+		unlink(path);
+		free(path);
+	}
+	xasprintf(&path, "%s/import.conf", dir);
+	unlink(path);
+	free(path);
+	xasprintf(&path, "%s/state.next", dir);
+	unlink(path);
+	free(path);
+}
+
 /* Undo the start of an adoption: the stock server keeps running. */
 static int
 adopt_abort(const char *dir, const char *import, size_t importlen,
@@ -1826,7 +1921,7 @@ adopt_main(int argc, char **argv)
 	size_t		 importlen = 0, statelen, caplen;
 	struct adopt_pane *ap;
 	u_int		 i, live = 0, major, minor;
-	int		 direct = 0, pidfd, fd, opt;
+	int		 direct = 0, pidfd, fd, opt, lost = 0, attempt;
 	ssize_t		 n;
 	static const char *vfmt[] = { "pid", "version", "server_resumable",
 	    "config_files", NULL };
@@ -2014,13 +2109,33 @@ adopt_main(int argc, char **argv)
 	}
 	adopt_log("holding %u panes", live);
 
+	/*
+	 * From now on the holders have the programs: finish or undo the switch
+	 * whatever happens to the terminal this runs in.
+	 */
+	{
+		struct sigaction	sa;
+
+		memset(&sa, 0, sizeof sa);
+		sigemptyset(&sa.sa_mask);
+		sa.sa_handler = adopt_signal;
+		sigaction(SIGHUP, &sa, NULL);
+		sigaction(SIGINT, &sa, NULL);
+		sigaction(SIGTERM, &sa, NULL);
+		sigaction(SIGQUIT, &sa, NULL);
+		sigaction(SIGPIPE, &sa, NULL);
+	}
+
 	/* 3. Options, hooks and environments, before changing any. */
 	import = adopt_import_conf(&importlen);
 	adopt_buffers(&adopt_bufs);
 	env = adopt_read_environ(adopt_server);
-	if (env == NULL)
-		return (adopt_abort(dir, NULL, 0, "not-adoptable",
-		    "can't read the server's environment"));
+	if (env == NULL) {
+		if (adopt_server_alive())
+			return (adopt_abort(dir, NULL, 0, "not-adoptable",
+			    "can't read the server's environment"));
+		env = environ;
+	}
 
 	/* 4. Detach clients. Keep sessions and the server alive meanwhile. */
 	xasprintf(&adopt_marker, "%s/adopting", dir);
@@ -2037,32 +2152,42 @@ adopt_main(int argc, char **argv)
 	adopt_log("moving clients");
 	adopt_detach_clients();
 
-	/* 5. Stop the server reading panes, capture them and stop it. */
+	/*
+	 * 5. Stop the server reading panes and capture them. If the stock
+	 * server dies on the way, the holders must not be stopped: they have
+	 * the only copies of the ptys left. Carry on with whatever was
+	 * captured instead.
+	 */
 	if (adopt_exact && adopt_freeze() != 0) {
 		adopt_thaw();
-		return (adopt_abort(dir, import, importlen, "not-adoptable",
-		    "can't stop the server reading the panes"));
+		if (adopt_server_alive())
+			return (adopt_abort(dir, import, importlen,
+			    "not-adoptable",
+			    "can't stop the server reading the panes"));
+		lost = 1;
 	}
-	if (adopt_capture(&cap, &caplen) != 0 || caplen == 0) {
-		free(cap);
-		adopt_thaw();
-		return (adopt_abort(dir, import, importlen, "not-adoptable",
-		    "capturing the panes failed"));
+	cap = NULL;
+	caplen = 0;
+	if (!lost && (adopt_capture(&cap, &caplen) != 0 || caplen == 0)) {
+		if (adopt_server_alive()) {
+			free(cap);
+			adopt_thaw();
+			return (adopt_abort(dir, import, importlen,
+			    "not-adoptable", "capturing the panes failed"));
+		}
+		lost = 1;	/* keep what was captured */
 	}
-	kill(adopt_server, SIGKILL);
-	adopt_thaw();
-	*adopt_client = '\0';
-	for (i = 0; i < 100 && kill(adopt_server, 0) == 0; i++) {
-		if (adopt_ppid(adopt_server) == -1)
-			break;	/* gone or zombie */
-		usleep(10000);
-	}
-	adopt_log("stopped stock server %ld", (long)adopt_server);
+	if (lost)
+		adopt_log("the stock server stopped during the switch");
 
-	/* 6. Write the state and start the new server. */
+	/*
+	 * 6. Write the state for the new server before stopping the stock one,
+	 * so there is never a moment when the programs are held with nothing to
+	 * restore them from. It is put in place once the stock server is gone.
+	 */
 	for (i = 0; i < adopt_npanes; i++) {
 		ap = &adopt_panes[i];
-		if (ap->dead)
+		if (ap->dead || cap == NULL)
 			continue;
 		adopt_build_journal(ap, cap, caplen);
 		if (ap->journal != NULL) {
@@ -2073,75 +2198,127 @@ adopt_main(int argc, char **argv)
 	free(cap);
 	adopt_write(dir, "import.conf", import, importlen);
 	state = adopt_build_state(&statelen);
-	if (adopt_write(dir, "state", state, statelen) != 0) {
+	if (adopt_write(dir, "state.next", state, statelen) != 0) {
+		free(state);
+		if (!lost && adopt_server_alive()) {
+			adopt_thaw();
+			adopt_unwrite(dir);
+			return (adopt_abort(dir, import, importlen,
+			    "not-adoptable", "can't write the state"));
+		}
 		unlink(adopt_marker);
 		return (adopt_result(2, "failed", "can't write %s/state", dir));
 	}
 	free(state);
 
+	/* 7. Stop the stock server and put the state in place. */
+	if (!lost)
+		kill(adopt_server, SIGKILL);
 	{
-		char	**args = NULL;
-		u_int	  nargs = 0;
+		char	*next, *final;
 
-		for (i = 0; i < cfg_nfiles; i++) {
-			args = xreallocarray(args, nargs + 2, sizeof *args);
-			args[nargs++] = (char *)"-f";
-			args[nargs++] = cfg_files[i];
+		xasprintf(&next, "%s/state.next", dir);
+		xasprintf(&final, "%s/state", dir);
+		if (rename(next, final) != 0) {
+			free(next);
+			free(final);
+			unlink(adopt_marker);
+			return (adopt_result(2, "failed",
+			    "can't write %s/state", dir));
 		}
-		if (cfg_nfiles == 0) {
-			args = xreallocarray(args, nargs + 2, sizeof *args);
-			args[nargs++] = (char *)"-f";
-			args[nargs++] = (char *)"/dev/null";
-		}
-		args = xreallocarray(args, nargs + 1, sizeof *args);
-		args[nargs++] = (char *)"start-server";
-		/* -f must come before -S: build the full argv here. */
-		{
-			const char	**argv2;
-			u_int		  j, m = 0;
-			pid_t		  pid;
-			int		  status;
-
-			argv2 = xcalloc(nargs + 4, sizeof *argv2);
-			argv2[m++] = "tmux";
-			argv2[m++] = "-S";
-			argv2[m++] = socket_path;
-			for (j = 0; j < nargs; j++)
-				argv2[m++] = args[j];
-			argv2[m] = NULL;
-			if ((pid = fork()) == 0) {
-				int	dn = open("/dev/null", O_RDWR);
-
-				if (dn != -1) {
-					dup2(dn, STDIN_FILENO);
-					dup2(dn, STDOUT_FILENO);
-				}
-				if (chdir("/") != 0)
-					_exit(127);
-				execve(adopt_bin, (char **)argv2, env);
-				_exit(127);
-			}
-			if (pid != -1)
-				waitpid(pid, &status, 0);
-			free(argv2);
-		}
-		free(args);
+		free(next);
+		free(final);
 	}
+	adopt_thaw();
+	*adopt_client = '\0';
+	for (i = 0; i < 100 && kill(adopt_server, 0) == 0; i++) {
+		if (adopt_ppid(adopt_server) == -1)
+			break;	/* gone or zombie */
+		usleep(10000);
+	}
+	adopt_log("stopped stock server %ld", (long)adopt_server);
 
-	out = NULL;
-	if (adopt_tmux1(&out, "display-message", "-p", "#{server_resumable}",
-	    NULL) != 0 || strncmp(out, "1", 1) != 0) {
+	/*
+	 * 8. Start the new server. If it dies restoring, starting it again
+	 * rescues the programs from the holders (resume_restore), so try twice.
+	 */
+	for (attempt = 0; attempt < 2; attempt++) {
+		{
+			char	**args = NULL;
+			u_int	  nargs = 0;
+
+			for (i = 0; i < cfg_nfiles; i++) {
+				args = xreallocarray(args, nargs + 2, sizeof *args);
+				args[nargs++] = (char *)"-f";
+				args[nargs++] = cfg_files[i];
+			}
+			if (cfg_nfiles == 0) {
+				args = xreallocarray(args, nargs + 2, sizeof *args);
+				args[nargs++] = (char *)"-f";
+				args[nargs++] = (char *)"/dev/null";
+			}
+			args = xreallocarray(args, nargs + 1, sizeof *args);
+			args[nargs++] = (char *)"start-server";
+			/* -f must come before -S: build the full argv here. */
+			{
+				const char	**argv2;
+				u_int		  j, m = 0;
+				pid_t		  pid;
+				int		  status;
+
+				argv2 = xcalloc(nargs + 4, sizeof *argv2);
+				argv2[m++] = "tmux";
+				argv2[m++] = "-S";
+				argv2[m++] = socket_path;
+				for (j = 0; j < nargs; j++)
+					argv2[m++] = args[j];
+				argv2[m] = NULL;
+				if ((pid = fork()) == 0) {
+					int	dn = open("/dev/null", O_RDWR);
+
+					if (dn != -1) {
+						dup2(dn, STDIN_FILENO);
+						dup2(dn, STDOUT_FILENO);
+					}
+					if (chdir("/") != 0)
+						_exit(127);
+					execve(adopt_bin, (char **)argv2, env);
+					_exit(127);
+				}
+				if (pid != -1)
+					waitpid(pid, &status, 0);
+				free(argv2);
+			}
+			free(args);
+		}
+
+		out = NULL;
+		if (adopt_tmux1(&out, "display-message", "-p",
+		    "#{server_resumable}", NULL) == 0 &&
+		    strncmp(out, "1", 1) == 0)
+			break;
 		free(out);
+		out = NULL;
+		adopt_log("the new server did not start%s",
+		    attempt == 0 ? "; trying again" : "");
+	}
+	if (out == NULL) {
 		unlink(adopt_marker);
 		return (adopt_result(2, "failed", "the new server did not "
 		    "start; run 'tmux -S %s start-server' to restore the panes",
 		    socket_path));
+	}
+	if (attempt != 0) {
+		lost = 1;
+		adopt_log("the panes were rescued without their layout or "
+		    "screens, into session 'rescued'");
 	}
 	free(out);
 	unlink(adopt_marker);
 	adopt_log("done: %u sessions, %u panes now resumable", adopt_nsessions,
 	    live);
 	return (adopt_result(0, NULL, "%u %u %s %s", adopt_nsessions, live,
-	    direct ? "direct" : "helper", adopt_exact ? "exact" : "lossy"));
+	    direct ? "direct" : "helper",
+	    (adopt_exact && !lost) ? "exact" : "lossy"));
 #endif
 }
