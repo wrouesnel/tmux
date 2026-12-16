@@ -56,6 +56,7 @@ static struct event	 resume_timer;
 static char		*resume_last;
 static size_t		 resume_last_size;
 static int		 resume_restoring;
+static int		 resume_rescuing;
 static int		 resume_force;
 static int		 resume_started;
 
@@ -775,6 +776,8 @@ resume_restore_screen(struct window_pane *wp)
 	size_t			 jsize = 0;
 	u_int			 jseq = 0, n;
 
+	if (resume_rescuing)
+		return;	/* screens may be what crashed the last restore */
 	if ((path = resume_pane_path(wp->id, "screen")) != NULL) {
 		data = resume_read(path, &size);
 		free(path);
@@ -995,11 +998,18 @@ out:
 void
 resume_remove(void)
 {
-	char	*path;
+	char			*path;
 
-	if ((path = resume_path("")) != NULL) {
-		unlink(path);
-		free(path);
+	static const char	*suffixes[] = { "", ".failed", ".stale",
+				    ".rescue-failed", NULL };
+	const char		**sfx;
+
+	/* The state and anything kept from failed restores. */
+	for (sfx = suffixes; *sfx != NULL; sfx++) {
+		if ((path = resume_path(*sfx)) != NULL) {
+			unlink(path);
+			free(path);
+		}
 	}
 	resume_remove_panes();
 	holder_remove_dir();
@@ -1569,6 +1579,136 @@ resume_kick_start(void)
 	evtimer_add(&resume_kick_timer, &tv);
 }
 
+/* Remove every pane's saved screen and history: they may be what crashed. */
+static void
+resume_unlink_pane_files(void)
+{
+	DIR		*d;
+	struct dirent	*de;
+	const char	*dir;
+	char		*end;
+	u_long		 id;
+
+	if ((dir = holder_dir()) == NULL || (d = opendir(dir)) == NULL)
+		return;
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] != 'p' || !isdigit((u_char)de->d_name[1]))
+			continue;
+		id = strtoul(de->d_name + 1, &end, 10);
+		if (strcmp(end, ".hist") == 0 || strcmp(end, ".screen") == 0 ||
+		    strcmp(end, ".journal") == 0)
+			resume_pane_unlink(id);
+	}
+	closedir(d);
+}
+
+/* Remove commands left by adopt-server, so they are not run. */
+static void
+resume_unlink_import(void)
+{
+	const char	*dir;
+	char		*import;
+
+	if ((dir = holder_dir()) != NULL) {
+		xasprintf(&import, "%s/import.conf", dir);
+		unlink(import);
+		free(import);
+	}
+}
+
+/*
+ * Build a minimal state from the holders still running, for when restoring
+ * the saved state crashed the server: one window for each holder, all in
+ * one session, without screens, layouts or anything else from the state.
+ * Each holder's command line gives its pane, program and socket.
+ */
+static char *
+resume_rescue_state(size_t *size)
+{
+	struct resume_buf	 rb = { 0 };
+	const char		*dir;
+	DIR			*d;
+	struct dirent		*de;
+	char			 path[PATH_MAX], buf[PATH_MAX * 2], comm[64];
+	char			*argv[8], *cp, *end, *hpath;
+	int			 fd;
+	ssize_t			 n;
+	u_int			 argc, count = 0, i;
+	long			 hpid, pid;
+	char			 cwd[PATH_MAX];
+
+	if ((dir = holder_dir()) == NULL || (d = opendir(dir)) == NULL)
+		return (NULL);
+	resume_buf_str(&rb, RESUME_MAGIC " ");
+	resume_buf_printf(&rb, "%d\nids 0 0 0\n", RESUME_VERSION);
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] != 'h' ||
+		    (hpid = strtol(de->d_name + 1, &end, 10)) <= 0 ||
+		    *end != '\0')
+			continue;
+		xsnprintf(path, sizeof path, "/proc/%ld/cmdline", hpid);
+		if ((fd = open(path, O_RDONLY)) == -1)
+			continue;
+		n = read(fd, buf, sizeof buf - 1);
+		close(fd);
+		if (n <= 0)
+			continue;
+		buf[n] = '\0';
+		argc = 0;
+		for (cp = buf; cp < buf + n && argc < nitems(argv);
+		    cp += strlen(cp) + 1)
+			argv[argc++] = cp;
+		xsnprintf(path, sizeof path, "%s/%s", dir, de->d_name);
+		if (argc < 6 || strcmp(argv[1], HOLDER_ARGV1) != 0 ||
+		    argv[2][0] != '%' || strcmp(argv[4], path) != 0)
+			continue;
+		pid = strtol(argv[3], NULL, 10);
+		hpath = argv[4];
+
+		xsnprintf(path, sizeof path, "/proc/%ld/comm", pid);
+		comm[0] = '\0';
+		if ((fd = open(path, O_RDONLY)) != -1) {
+			if ((n = read(fd, comm, sizeof comm - 1)) > 0) {
+				comm[n] = '\0';
+				comm[strcspn(comm, "\n")] = '\0';
+			}
+			close(fd);
+		}
+		xsnprintf(path, sizeof path, "/proc/%ld/cwd", pid);
+		if ((n = readlink(path, cwd, sizeof cwd - 1)) <= 0)
+			n = 0;
+		cwd[n] = '\0';
+
+		resume_buf_printf(&rb, "window %u", count);
+		resume_buf_field(&rb, *comm != '\0' ? comm : "rescued");
+		resume_buf_str(&rb, " 80 24 0 0 0 -1");
+		resume_buf_field(&rb, NULL);
+		resume_buf_printf(&rb, "\npane %s", argv[2] + 1);
+		resume_buf_field(&rb, hpath);
+		resume_buf_number(&rb, pid);
+		resume_buf_str(&rb, " 0 0");
+		resume_buf_field(&rb, NULL);
+		resume_buf_field(&rb, *cwd != '\0' ? cwd : NULL);
+		resume_buf_field(&rb, NULL);
+		resume_buf_str(&rb, "\n");
+		count++;
+	}
+	closedir(d);
+	if (count == 0) {
+		free(rb.data);
+		return (NULL);
+	}
+	resume_buf_str(&rb, "session 0");
+	resume_buf_field(&rb, "rescued");
+	resume_buf_field(&rb, NULL);
+	resume_buf_printf(&rb, " %lld 0\n", (long long)time(NULL));
+	for (i = 0; i < count; i++)
+		resume_buf_printf(&rb, "link %u %u\n", i, i);
+	resume_buf_str(&rb, "last\nend\n");
+	*size = rb.size;
+	return (rb.data);
+}
+
 /*
  * Restore state from a previous server. Returns the number of panes
  * adopted.
@@ -1580,7 +1720,7 @@ resume_restore(void)
 	struct window_pane	*wp;
 	u_int			*ids;
 	char			*path, *data, *line, *next, *f[RESUME_MAX_FIELDS];
-	char			*stale, *cp, *restoring, *import;
+	char			*stale, *cp, *restoring, *import, *rescuing;
 	const char		*dir;
 	size_t			 size;
 	u_int			 n, nw, np;
@@ -1597,22 +1737,56 @@ resume_restore(void)
 	 * server, so don't try again: keep the file for debugging and start
 	 * empty. The holders are left alone.
 	 */
+	rescuing = resume_path(".rescuing");
+	if (access(rescuing, F_OK) == 0) {
+		/* Rescuing crashed too: start empty, leaving the holders. */
+		stale = resume_path(".rescue-failed");
+		rename(rescuing, stale);
+		free(stale);
+		log_debug("%s: previous rescue failed", __func__);
+		unlink(path);
+		free(rescuing);
+		free(restoring);
+		free(path);
+		return (0);
+	}
 	if (access(restoring, F_OK) == 0) {
+		/*
+		 * A previous restore never finished, so it probably crashed the
+		 * server. Keep its file for debugging and don't try it again,
+		 * but don't strand the programs: rescue them from the holders
+		 * still running, with nothing else from the state.
+		 */
 		stale = resume_path(".failed");
 		rename(restoring, stale);
 		free(stale);
-		log_debug("%s: previous restore failed", __func__);
+		log_debug("%s: previous restore failed, rescuing", __func__);
 		unlink(path);
+		resume_unlink_import();
+		resume_unlink_pane_files();
 		free(restoring);
-		free(path);
-		return (0);
+		restoring = rescuing;
+		rescuing = NULL;
+		data = resume_rescue_state(&size);
+		if (data == NULL || resume_write_file(restoring, data, size,
+		    0) != 0) {
+			free(data);
+			unlink(restoring);
+			free(restoring);
+			free(path);
+			return (0);
+		}
+		resume_rescuing = 1;
+	} else {
+		free(rescuing);
+		rescuing = NULL;
+		if (rename(path, restoring) != 0) {
+			free(restoring);
+			free(path);
+			return (0);
+		}
+		data = resume_read(restoring, &size);
 	}
-	if (rename(path, restoring) != 0) {
-		free(restoring);
-		free(path);
-		return (0);
-	}
-	data = resume_read(restoring, &size);
 	if (data == NULL) {
 		unlink(restoring);
 		free(restoring);
@@ -1695,6 +1869,9 @@ resume_restore(void)
 
 	resume_tidy();
 	resume_restoring = 0;
+	if (resume_rescuing)
+		log_debug("%s: rescued %u panes", __func__, ctx.adopted);
+	resume_rescuing = 0;
 
 	/*
 	 * Keep the old file in case nothing could be adopted, which usually

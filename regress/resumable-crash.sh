@@ -72,6 +72,22 @@ $TMUX capture-pane -p -t one:two.0 | grep -q hello || fail "no output"
 crash SEGV
 kill -0 "$catpid" || fail "program died after second crash"
 
+# A restore that never finished probably crashed the server: the next one
+# rescues the programs from the holders instead of starting empty.
+D=$TMUX_TMPDIR/tmux-$(id -u)/test.d
+pid=$($TMUX display -p '#{pid}')
+n=$($TMUX lsp -a -F '#{pane_id} #{pane_dead}' | sort -u | grep -c ' 0$')
+kill -KILL "$pid"
+while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+mv "$D/state" "$D/state.restoring" || fail "no state to fake a failed restore"
+$TMUX start-server || fail "restart after a failed restore failed"
+sleep 1
+[ "$($TMUX ls -F '#{session_name}')" = rescued ] || fail "not rescued"
+[ "$($TMUX lsp -a -F '#{pane_id} #{pane_dead}' | sort -u | grep -c ' 0$')" = "$n" ] ||
+	fail "panes missing after rescue"
+[ -e "$D/state.failed" ] || fail "failed state not kept"
+kill -0 "$catpid" || fail "program died in the rescue"
+
 # A clean exit releases holders and the program gets SIGHUP.
 $TMUX kill-server
 sleep 0.5
